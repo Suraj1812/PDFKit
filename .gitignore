@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+coverage/
+test-results/
+playwright-report/
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store
+public/engines/
+public/licenses/
+public/samples/atrium.pdf
+public/samples/atrium-preview.png
+public/offline.js

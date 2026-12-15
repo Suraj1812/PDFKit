@@ -1,0 +1,235 @@
+import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { PDFDocument, StandardFonts, degrees } from "pdf-lib";
+
+async function sample(page: Page) {
+  await page.goto("/?sample=1");
+  await expect(page.getByRole("button", { name: "The Atrium Project.pdf", exact: true })).toBeVisible();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+}
+
+async function upload(page: Page, bytes: Uint8Array, name = "Fixture.pdf") {
+  await page.locator('input[aria-label="Open local files"]').setInputFiles({
+    name, mimeType: "application/pdf", buffer: Buffer.from(bytes),
+  });
+}
+
+async function selectRun(page: Page, value: string) {
+  await page.getByRole("button", { name: "Edit text", exact: true }).click();
+  const target = page.locator('[data-page="1"] .textLayer [data-studio-text]').filter({ hasText: value }).first();
+  await target.scrollIntoViewIfNeeded();
+  const box = await target.boundingBox();
+  if (!box) throw new Error("The text run is unrendered.");
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await page.mouse.click(box.x + box.width * .45, box.y + box.height * .55);
+    if (await page.getByRole("textbox", { name: "Replacement text" }).isVisible()) break;
+    await page.waitForTimeout(135);
+  }
+  await expect(page.getByRole("textbox", { name: "Replacement text" })).toHaveValue(value);
+}
+
+async function pagePatch(page: Page) {
+  return page.locator('[data-page="1"] canvas').evaluate((canvas: HTMLCanvasElement) => {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Missing canvas context");
+    return Array.from(ctx.getImageData(Math.floor(canvas.width * .32), Math.floor(canvas.height * .48), 30, 30).data);
+  });
+}
+
+async function save(page: Page, filename: string) {
+  await page.getByRole("button", { name: "Export PDF", exact: true }).click();
+  await page.getByLabel("File name").fill(filename);
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download", exact: true }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe(filename + ".pdf");
+  return readFile((await file.path())!);
+}
+
+test("renders, searches, and uses bookmarks on the built site", async ({ page }) => {
+  await sample(page);
+  await page.getByRole("button", { name: "Search panel" }).click();
+  await page.getByRole("textbox", { name: "Find in document" }).fill("olive");
+  await expect(page.getByText(/\d+ matches/)).toBeVisible();
+  await expect(page.locator(".textLayer mark").first()).toHaveText(/olive/i);
+  await page.getByRole("button", { name: "Bookmarks panel" }).click();
+  await page.getByRole("button", { name: "Material palette", exact: true }).click();
+  await expect(page.locator(".status-pagination")).toHaveText("Page 2 of 3");
+});
+
+test("writes native text, previews it, preserves original bytes, and exports a reopenable revision", async ({ page }) => {
+  await sample(page);
+  const untouched = await pagePatch(page);
+  await selectRun(page, "The Atrium");
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("The Courtyard");
+  await expect(page.locator(".text-preview")).toContainText("The Courtyard");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Courtyard", { timeout: 14000 });
+  await expect(page.locator('[data-page="1"] .textLayer')).not.toContainText("The Atrium");
+  expect(await pagePatch(page)).toEqual(untouched);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Courtyard");
+  const modified = await save(page, "Revised");
+  expect((await PDFDocument.load(modified)).getPageCount()).toBe(3);
+  await upload(page, modified, "Revised.pdf");
+  await expect(page.getByRole("button", { name: "Revised.pdf", exact: true })).toBeVisible();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Courtyard");
+  await expect(page.locator('[data-page="1"] .textLayer')).not.toContainText("The Atrium");
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("menuitem", { name: "Download original" }).click(),
+  ]);
+  expect(await readFile((await download.path())!)).toEqual(modified);
+});
+
+test("organizes rotated and mixed-size pages and preserves page order through export", async ({ page }) => {
+  await page.goto("/?open=1");
+  const source = await PDFDocument.create();
+  const font = await source.embedFont(StandardFonts.Helvetica);
+  source.addPage([400, 500]).drawText("First page label", {x: 40, y: 400, font});
+  const second = source.addPage([640, 350]);
+  second.drawText("Second page label", {x: 80, y: 240, font});
+  second.setRotation(degrees(90));
+  await upload(page, await source.save());
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("First page label");
+  await page.getByRole("button", { name: "Organize pages", exact: true }).click();
+  await page.getByRole("button", { name: "Reverse page order" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("Second page label");
+  const result = await PDFDocument.load(await save(page, "Reversed"));
+  expect(result.getPage(0).getRotation().angle).toBe(90);
+  expect(result.getPage(0).getWidth()).toBe(640);
+  expect(result.getPage(1).getWidth()).toBe(400);
+});
+
+test("starts from clean static pages and a usable brand and sharing asset", async ({ request, page }) => {
+  const response = await request.get("/");
+  const html = await response.text();
+  expect(html).toContain("PDFKit");
+  expect(html).toContain("summary_large_image");
+  expect(html).toContain('/brand/share.jpg');
+  expect(response.headers()["content-security-policy"]).toContain("connect-src 'self'");
+  expect((await request.get("/brand/share.jpg")).headers()["content-type"]).toBe("image/jpeg");
+  expect((await request.get("/brand/icon-192.png")).ok()).toBe(true);
+  expect((await request.get("/robots.txt")).ok()).toBe(true);
+  await page.goto("/start/");
+  await expect(page.getByRole("heading", { name: "Edit PDFs. Keep them yours." })).toBeVisible();
+});
+
+test("opens a hundred pages and keeps full-size canvases near the viewport", async ({ page }) => {
+  const fixture = await PDFDocument.create();
+  for (let i = 1; i <= 100; i++) fixture.addPage([380, 520]).drawText(`Fixture page ${i}`);
+  await page.goto("/?open=1");
+  await upload(page, await fixture.save(), "100 pages.pdf");
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("Fixture page 1");
+  expect(await page.locator(".pdf-sheet canvas").count()).toBeLessThan(8);
+  await page.getByRole("button", { name: "Go to page 100", exact: true }).click();
+  await expect(page.locator('[data-page="100"] .textLayer')).toContainText("Fixture page 100");
+  await expect(page.locator(".status-pagination")).toHaveText("Page 100 of 100");
+});
+
+test("rejects malformed input and makes no external requests while processing locally", async ({ page, context }) => {
+  const external: string[] = [];
+  const bodies: string[] = [];
+  await context.route("**/*", async (route) => {
+    const request = route.request();
+    if (!request.url().startsWith("http://127.0.0.1:4173/")) { external.push(request.url()); await route.abort(); return; }
+    if (request.method() !== "GET" && request.method() !== "HEAD") bodies.push(request.url());
+    await route.continue();
+  });
+  await sample(page);
+  await upload(page, new Uint8Array([17, 33, 9]), "invalid.pdf");
+  await expect(page.getByRole("alert").filter({ hasText: "PDF header" })).toBeVisible();
+  await upload(page, Uint8Array.from(await readFile("public/samples/atrium.pdf")), "Private.pdf");
+  await expect(page.getByRole("button", { name: "Private.pdf", exact: true })).toBeVisible();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+  expect(external).toEqual([]);
+  expect(bodies).toEqual([]);
+});
+
+test("opens with no selection and keeps full-page thumbnails aligned with their labels", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Open a PDF" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "The Atrium Project.pdf", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Try sample PDF" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+  await expect(page.getByRole("button", { name: "Select page 1", exact: true })).toHaveAttribute("aria-pressed", "false");
+  const preview = page.locator(".thumb-card").first();
+  await expect.poll(async () => {
+    const card = await preview.boundingBox();
+    const wrapper = await preview.locator(".thumb-art").boundingBox();
+    const bitmap = await preview.locator("canvas").boundingBox();
+    const caption = await preview.locator(".thumb-index").boundingBox();
+    return !!(card && wrapper && bitmap && caption
+      && bitmap.y >= wrapper.y + 3 && bitmap.y + bitmap.height <= wrapper.y + wrapper.height - 3
+      && caption.y + caption.height < card.y + card.height - 3);
+  }).toBe(true);
+});
+
+test("recognizes an image-only PDF and exports a selectable OCR layer", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Open a PDF" })).toBeVisible();
+  const bitmap = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200;
+    canvas.height = 320;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "black";
+    ctx.font = "bold 96px Arial";
+    ctx.fillText("LOCAL DOCUMENT", 55, 185);
+    return canvas.toDataURL("image/png");
+  });
+  const fixture = await PDFDocument.create();
+  const canvas = await fixture.embedPng(bitmap);
+  fixture.addPage([600, 160]).drawImage(canvas, { x: 0, y: 0, width: 600, height: 160 });
+  await upload(page, await fixture.save(), "Scan.pdf");
+  await expect(page.getByText("Page 1 · No text layer")).toBeVisible();
+  await page.getByRole("button", { name: "Recognize text", exact: true }).click();
+  await page.getByRole("button", { name: "Run OCR" }).click();
+  await expect(page.getByRole("dialog", { name: "Review recognized text" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("textbox", { name: "Page 1 word 1", exact: true })).toHaveValue("LOCAL");
+  await page.getByRole("button", { name: "Add searchable layer" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("DOCUMENT");
+  const exported = await save(page, "Searchable scan");
+  expect((await PDFDocument.load(exported)).getPageCount()).toBe(1);
+});
+
+test("keeps the viewport chrome usable at mobile width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await sample(page);
+  await expect(page.getByRole("button", { name: "Export PDF", exact: true })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Properties panel" })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const sheet = await page.locator(".pdf-sheet").first().boundingBox();
+  expect(sheet!.x).toBeGreaterThan(30);
+  expect(sheet!.x + sheet!.width).toBeLessThan(391);
+});
+
+test.describe("offline asset cache", () => {
+  test.use({ serviceWorkers: "allow" });
+
+  test("opens and edits a local PDF with the network disabled after setup", async ({ page, context }) => {
+    await sample(page);
+    await expect.poll(() => page.evaluate(async () => {
+      const loaded = await caches.match(location.origin + "/engines/pdfium.wasm");
+      return !!loaded && !!navigator.serviceWorker.controller;
+    }), { timeout: 15_000 }).toBe(true);
+    const bytes = await readFile("public/samples/atrium.pdf");
+    await context.setOffline(true);
+    try {
+      await page.goto("/");
+      await expect(page.getByRole("heading", { name: "Open a PDF" })).toBeVisible();
+      await upload(page, bytes, "Offline.pdf");
+      await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+      await selectRun(page, "The Atrium");
+      await page.getByRole("textbox", { name: "Replacement text" }).fill("Offline edit");
+      await page.getByRole("button", { name: "Apply replacement" }).click();
+      await expect(page.locator('[data-page="1"] .textLayer')).toContainText("Offline edit");
+    } finally { await context.setOffline(false); }
+  });
+});
