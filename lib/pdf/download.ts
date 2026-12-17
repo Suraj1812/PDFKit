@@ -1,8 +1,17 @@
 import type { Box, Matrix } from "./model";
 import { transformBox } from "./coordinates";
-import { canvasBlob, renderPage, verifyPdf, type PDFDocumentProxy } from "./renderer";
+import {
+  canvasBlob,
+  renderPage,
+  verifyPdf,
+  type PDFDocumentProxy,
+} from "./renderer";
 
-export function download(data: Blob | Uint8Array<ArrayBuffer>, name: string, type = "application/pdf") {
+export function download(
+  data: Blob | Uint8Array<ArrayBuffer>,
+  name: string,
+  type = "application/pdf",
+) {
   const blob = data instanceof Blob ? data : new Blob([data], { type });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -15,7 +24,10 @@ export function download(data: Blob | Uint8Array<ArrayBuffer>, name: string, typ
 }
 
 export async function sanitizedExport(
-  source: PDFDocumentProxy, redactions: Record<number, Box[]>, signal: AbortSignal, progress: (current: number) => void,
+  source: PDFDocumentProxy,
+  redactions: Record<number, Box[]>,
+  signal: AbortSignal,
+  progress: (current: number) => void,
 ) {
   const { PDFDocument } = await import("pdf-lib");
   const result = await PDFDocument.create({ updateMetadata: false });
@@ -29,13 +41,27 @@ export async function sanitizedExport(
       ctx.fillStyle = "#000";
       for (const box of redactions[i] ?? []) {
         const area = transformBox(viewport.transform as Matrix, box);
-        ctx.fillRect(Math.floor(area.x) - 1, Math.floor(area.y) - 1, Math.ceil(area.width) + 3, Math.ceil(area.height) + 3);
+        ctx.fillRect(
+          Math.floor(area.x) - 1,
+          Math.floor(area.y) - 1,
+          Math.ceil(area.width) + 3,
+          Math.ceil(area.height) + 3,
+        );
       }
-      const image = await result.embedPng(await (await canvasBlob(canvas)).arrayBuffer());
+      const image = await result.embedPng(
+        await (await canvasBlob(canvas)).arrayBuffer(),
+      );
       const size = original.getViewport({ scale: 1 });
-      result.addPage([size.width, size.height]).drawImage(image, { x: 0, y: 0, width: size.width, height: size.height });
+      result.addPage([size.width, size.height]).drawImage(image, {
+        x: 0,
+        y: 0,
+        width: size.width,
+        height: size.height,
+      });
       progress(i + 1);
-    } finally { canvas.width = canvas.height = 0; }
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   }
   signal.throwIfAborted();
   const bytes = Uint8Array.from(await result.save());

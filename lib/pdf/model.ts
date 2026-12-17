@@ -17,17 +17,51 @@ export type NativeObject = {
 };
 
 export type NativeChange =
-  | { kind: "replaceText"; index: number; text: string; font?: string; fontData?: Uint8Array }
+  | {
+      kind: "replaceText";
+      index: number;
+      text: string;
+      font?: string;
+      fontData?: Uint8Array;
+    }
   | { kind: "remove"; index: number }
   | { kind: "transform"; index: number; matrix: Matrix }
-  | { kind: "replaceImage"; index: number; pixels: Uint8Array; width: number; height: number };
+  | {
+      kind: "replaceImage";
+      index: number;
+      pixels: Uint8Array;
+      width: number;
+      height: number;
+    };
 
 type MarkBase = { color: string; opacity: number };
 export type Mark =
-  | (MarkBase & { kind: "text" | "note" | "link"; box: Box; text: string; size: number; font?: Uint8Array; bold?: boolean; italic?: boolean; url?: string })
-  | (MarkBase & { kind: "image"; box: Box; bytes: Uint8Array; format: "png" | "jpg" })
-  | (MarkBase & { kind: "rectangle" | "ellipse" | "highlight" | "whiteout"; box: Box; thickness: number })
-  | (MarkBase & { kind: "ink" | "arrow" | "line"; points: Point[]; thickness: number });
+  | (MarkBase & {
+      kind: "text" | "note" | "link";
+      box: Box;
+      text: string;
+      size: number;
+      font?: Uint8Array;
+      bold?: boolean;
+      italic?: boolean;
+      url?: string;
+    })
+  | (MarkBase & {
+      kind: "image";
+      box: Box;
+      bytes: Uint8Array;
+      format: "png" | "jpg";
+    })
+  | (MarkBase & {
+      kind: "rectangle" | "ellipse" | "highlight" | "whiteout";
+      box: Box;
+      thickness: number;
+    })
+  | (MarkBase & {
+      kind: "ink" | "arrow" | "line";
+      points: Point[];
+      thickness: number;
+    });
 
 export type OcrWord = { text: string; box: Box; confidence: number };
 
@@ -44,7 +78,12 @@ export type DocumentInfo = {
   signed: boolean;
   fields: FormField[];
   xfa: boolean;
-  metadata: { title: string; author: string; subject: string; keywords: string };
+  metadata: {
+    title: string;
+    author: string;
+    subject: string;
+    keywords: string;
+  };
 };
 
 export const paperSizes = {
@@ -66,12 +105,36 @@ export type Command =
   | { type: "resize"; page: number; width: number; height: number }
   | { type: "blank"; width: number; height: number }
   | { type: "append"; sources: Uint8Array[] }
-  | { type: "imagePages"; images: { bytes: Uint8Array; format: "png" | "jpg" }[] }
-  | { type: "ocr"; pages: { page: number; words: OcrWord[] }[]; font?: Uint8Array }
-  | { type: "metadata"; values: DocumentInfo["metadata"]; clearDetails?: boolean }
-  | { type: "decorate"; mode: "watermark" | "number" | "header" | "footer"; text: string }
+  | {
+      type: "imagePages";
+      images: { bytes: Uint8Array; format: "png" | "jpg" }[];
+    }
+  | {
+      type: "ocr";
+      pages: { page: number; words: OcrWord[] }[];
+      font?: Uint8Array;
+    }
+  | {
+      type: "metadata";
+      values: DocumentInfo["metadata"];
+      clearDetails?: boolean;
+    }
+  | {
+      type: "decorate";
+      mode: "watermark" | "number" | "header" | "footer";
+      text: string;
+    }
   | { type: "formValues"; values: Record<string, FormField["value"]> }
-  | { type: "createField"; page: number; box: Box; name: string; kind: FormField["kind"]; options: string[]; required: boolean; multiline: boolean };
+  | {
+      type: "createField";
+      page: number;
+      box: Box;
+      name: string;
+      kind: FormField["kind"];
+      options: string[];
+      required: boolean;
+      multiline: boolean;
+    };
 
 export type ExportOptions = {
   pages?: number[];

@@ -1,6 +1,17 @@
 import { PDFDocument } from "pdf-lib";
-import { comparableText, createNativeEngine, NativeDocument, replacementError, type TextReplacement } from "./native";
-import { applyDocumentCommand, describeDocument, exportDocument, loadDocument } from "./document";
+import {
+  comparableText,
+  createNativeEngine,
+  NativeDocument,
+  replacementError,
+  type TextReplacement,
+} from "./native";
+import {
+  applyDocumentCommand,
+  describeDocument,
+  exportDocument,
+  loadDocument,
+} from "./document";
 import { replaceType3Text } from "./type3-text";
 import type { Request, Response } from "./worker-protocol";
 
@@ -8,9 +19,13 @@ let engine: ReturnType<typeof createNativeEngine> | undefined;
 function nativeEngine() {
   engine ??= (async () => {
     const response = await fetch(new URL("pdfium.wasm", self.location.href));
-    if (!response.ok) throw new Error("The local PDFium asset could not be loaded.");
+    if (!response.ok)
+      throw new Error("The local PDFium asset could not be loaded.");
     return createNativeEngine(await response.arrayBuffer());
-  })().catch((error: unknown) => { engine = undefined; throw error; });
+  })().catch((error: unknown) => {
+    engine = undefined;
+    throw error;
+  });
   return engine;
 }
 
@@ -19,13 +34,19 @@ async function process(request: Request) {
     case "info": {
       const doc = await loadDocument(request.bytes);
       const native = NativeDocument.open(await nativeEngine(), request.bytes);
-      try { return describeDocument(doc, native.signed); }
-      finally { native.close(); }
+      try {
+        return describeDocument(doc, native.signed);
+      } finally {
+        native.close();
+      }
     }
     case "objects": {
       const doc = NativeDocument.open(await nativeEngine(), request.bytes);
-      try { return doc.objects(request.page); }
-      finally { doc.close(); }
+      try {
+        return doc.objects(request.page);
+      } finally {
+        doc.close();
+      }
     }
     case "blank": {
       const doc = await PDFDocument.create({ updateMetadata: false });
@@ -47,21 +68,35 @@ async function process(request: Request) {
                 if (replacements.length) expected.set(page, replacements);
               }
               bytes = doc.save();
-            } finally { doc.close(); }
+            } finally {
+              doc.close();
+            }
             if (!expected.size) continue;
             const reopened = NativeDocument.open(api, bytes);
             try {
               for (const [page, replacements] of expected) {
-                const objects = new Map(reopened.objects(page).map((object) => [object.index, object]));
+                const objects = new Map(
+                  reopened
+                    .objects(page)
+                    .map((object) => [object.index, object]),
+                );
                 for (const { index, text, originalFont } of replacements) {
                   const actual = objects.get(index)?.text;
-                  if (!actual || comparableText(actual) !== comparableText(text)) throw replacementError(originalFont);
+                  if (
+                    !actual ||
+                    comparableText(actual) !== comparableText(text)
+                  )
+                    throw replacementError(originalFont);
                 }
               }
-            } finally { reopened.close(); }
+            } finally {
+              reopened.close();
+            }
           } catch (error) {
             if (error instanceof WebAssembly.RuntimeError) throw error;
-            const result = await replaceType3Text(api, original, command).catch(() => undefined);
+            const result = await replaceType3Text(api, original, command).catch(
+              () => undefined,
+            );
             if (!result) throw error;
             bytes = result;
           }
@@ -71,7 +106,8 @@ async function process(request: Request) {
       }
       return bytes;
     }
-    case "export": return exportDocument(request.bytes, request.options);
+    case "export":
+      return exportDocument(request.bytes, request.options);
   }
 }
 
@@ -79,12 +115,15 @@ self.addEventListener("message", async ({ data }: MessageEvent<Request>) => {
   try {
     const result = await process(data);
     const payload: Response = { id: data.id, result };
-    if (result instanceof Uint8Array) self.postMessage(payload, { transfer: [result.buffer] });
+    if (result instanceof Uint8Array)
+      self.postMessage(payload, { transfer: [result.buffer] });
     else self.postMessage(payload);
   } catch (error) {
-    self.postMessage({ id: data.id, error: error instanceof Error ? error.message : String(error) } satisfies Response);
+    self.postMessage({
+      id: data.id,
+      error: error instanceof Error ? error.message : String(error),
+    } satisfies Response);
     if (error instanceof WebAssembly.RuntimeError) {
-      // A trapped instance is discarded so the next operation starts cleanly.
       engine = undefined;
     }
   }

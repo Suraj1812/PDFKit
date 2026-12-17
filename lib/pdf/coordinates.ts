@@ -1,6 +1,9 @@
 import type { Box, Matrix, Point } from "./model";
 
-export function transformPoint([a, b, c, d, e, f]: Matrix, { x, y }: Point): Point {
+export function transformPoint(
+  [a, b, c, d, e, f]: Matrix,
+  { x, y }: Point,
+): Point {
   return { x: a * x + c * y + e, y: b * x + d * y + f };
 }
 
@@ -9,8 +12,14 @@ export function inverse([a, b, c, d, e, f]: Matrix): Matrix {
   if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-12) {
     throw new Error("This object has a singular coordinate transform.");
   }
-  return [d / determinant, -b / determinant, -c / determinant, a / determinant,
-    (c * f - d * e) / determinant, (b * e - a * f) / determinant];
+  return [
+    d / determinant,
+    -b / determinant,
+    -c / determinant,
+    a / determinant,
+    (c * f - d * e) / determinant,
+    (b * e - a * f) / determinant,
+  ];
 }
 
 export function boxFromPoints(points: Point[]): Box {
@@ -21,23 +30,50 @@ export function boxFromPoints(points: Point[]): Box {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
-export function transformBox(matrix: Matrix, { x, y, width, height }: Box): Box {
-  return boxFromPoints([
-    { x, y }, { x: x + width, y }, { x, y: y + height }, { x: x + width, y: y + height },
-  ].map((point) => transformPoint(matrix, point)));
+export function transformBox(
+  matrix: Matrix,
+  { x, y, width, height }: Box,
+): Box {
+  return boxFromPoints(
+    [
+      { x, y },
+      { x: x + width, y },
+      { x, y: y + height },
+      { x: x + width, y: y + height },
+    ].map((point) => transformPoint(matrix, point)),
+  );
 }
 
-export function cssPointer(target: HTMLElement, clientX: number, clientY: number): Point {
+export function cssPointer(
+  target: HTMLElement,
+  clientX: number,
+  clientY: number,
+): Point {
   const rect = target.getBoundingClientRect();
   return { x: clientX - rect.left, y: clientY - rect.top };
 }
 
-export function objectTransform(matrix: Matrix, center: Point, delta: Point, scale: number, rotation: number): Matrix {
-  const radians = rotation * Math.PI / 180;
+export function objectTransform(
+  matrix: Matrix,
+  center: Point,
+  delta: Point,
+  scale: number,
+  rotation: number,
+): Matrix {
+  const radians = (rotation * Math.PI) / 180;
   const a = scale * Math.cos(radians);
   const b = scale * Math.sin(radians);
   const [m0, m1, m2, m3, x, y] = matrix;
-  const local = transformPoint([a, b, -b, a, center.x + delta.x, center.y + delta.y],
-    { x: x - center.x, y: y - center.y });
-  return [a * m0 - b * m1, b * m0 + a * m1, a * m2 - b * m3, b * m2 + a * m3, local.x, local.y];
+  const local = transformPoint(
+    [a, b, -b, a, center.x + delta.x, center.y + delta.y],
+    { x: x - center.x, y: y - center.y },
+  );
+  return [
+    a * m0 - b * m1,
+    b * m0 + a * m1,
+    a * m2 - b * m3,
+    b * m2 + a * m3,
+    local.x,
+    local.y,
+  ];
 }
