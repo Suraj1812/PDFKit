@@ -9,7 +9,7 @@
 | OCR | English and Hindi recognition, per-page or all pages, progress, cancellation and editable per-word review. The searchable layer preserves the scan as its background. |
 | Forms | Fill supported AcroForm fields, create text, checkbox, radio, dropdown and list fields, clear values, set required fields, and flatten form widgets on export. |
 | Export | Original bytes, modified PDFs, selected-page PDF, single-page ZIP, PNG, JPEG, text, structure-only recompression, quality-controlled image-based PDF and sanitized PDF. |
-| Privacy | Explicit local persistence, original-file access, metadata editing and basic cleanup. Separately confirmed sanitized export builds a fresh image-based PDF with blacked-out pixels. |
+| Privacy | Opt-in local PDF recovery with original bytes, the latest revision, and undo and redo history. Recent files shows saved copies and lets you remove them. Separately confirmed sanitized export builds a fresh image-based PDF with blacked-out pixels. |
 | Branding and delivery | Shared app mark, Apple touch icon, Open Graph and Twitter preview card, static schema metadata, canonical URL and sitemap on hosted builds, Vercel configuration and GitHub CI. |
 
 ## Limits

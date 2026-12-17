@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { engine } from "@/lib/pdf/engine";
 import type { Command, DocumentInfo } from "@/lib/pdf/model";
 import { openPdf, verifyPdf } from "@/lib/pdf/renderer";
+import { saveActiveCopy } from "@/lib/storage/preferences";
+import { removeRecent, saveRecent, type SavedPdf } from "@/lib/storage/recent";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Revision = { operation: Command; pageIds: string[] };
@@ -19,6 +21,8 @@ export type EditorDocument = {
   sample: boolean;
   remember: boolean;
   savedCursor: number;
+  storageVersion?: string;
+  storageError?: string;
   info?: DocumentInfo;
 };
 
@@ -26,12 +30,13 @@ type Store = {
   documents: EditorDocument[];
   activeId?: string;
   activate: (id: string) => void;
-  open: (values: { name: string; bytes: Bytes; password?: string; sample?: boolean; id?: string; remember?: boolean }) => Promise<EditorDocument>;
+  open: (values: { name: string; bytes: Bytes; password?: string; sample?: boolean; id?: string; saved?: SavedPdf }) => Promise<EditorDocument>;
   close: (id: string) => void;
   commit: (id: string, operation: Command) => Promise<void>;
   travel: (id: string, delta: -1 | 1) => Promise<void>;
-  setRemember: (id: string, remember: boolean) => void;
-  setSaved: (id: string, cursor: number) => void;
+  remember: (id: string) => Promise<void>;
+  forget: (id: string) => Promise<void>;
+  setSaved: (id: string, cursor: number) => Promise<void>;
 };
 
 function pagesAfter(ids: string[], count: number, command: Command) {
@@ -58,17 +63,33 @@ function begin(id: string) {
   locked.add(id);
 }
 
+async function persist(document: EditorDocument) {
+  if (!document.remember) return document;
+  try {
+    const storageVersion = await saveRecent(document);
+    return { ...document, storageVersion, storageError: undefined };
+  } catch (error) {
+    const storageError = error instanceof DOMException && error.name === "QuotaExceededError"
+      ? "This browser is out of space. Your latest changes are still open."
+      : error instanceof Error ? error.message : "The latest changes could not be saved on this device.";
+    return { ...document, storageError };
+  }
+}
+
 export const useEditor = create<Store>((set, get) => {
   const edit = (id: string, fn: (document: EditorDocument) => EditorDocument) =>
     set(({ documents }) => ({ documents: documents.map((document) => document.id === id ? fn(document) : document) }));
 
   return {
     documents: [],
-    activate: (id) => set({ activeId: id }),
-    open: async ({ name, bytes, password, sample = false, id = crypto.randomUUID(), remember = false }) => {
+    activate: (id) => {
+      saveActiveCopy(get().documents.some((doc) => doc.id === id && doc.remember) ? id : undefined);
+      set({ activeId: id });
+    },
+    open: async ({ name, bytes, password, sample = false, id = crypto.randomUUID(), saved }) => {
       const existing = get().documents.find((document) => document.id === id);
       if (existing) {
-        set({ activeId: id });
+        get().activate(id);
         return existing;
       }
       const pdf = await openPdf(bytes, password);
@@ -78,9 +99,14 @@ export const useEditor = create<Store>((set, get) => {
       const pageIds = Array.from({ length: count }, () => crypto.randomUUID());
       const doc: EditorDocument = {
         id, name, bytes, original: bytes, originalIds: pageIds, pageIds, history: [], cursor: 0,
-        sample, remember, password, savedCursor: 0,
+        sample, password, savedCursor: 0,
+        ...saved?.recovery,
+        remember: !!saved,
+        storageVersion: saved?.version,
       };
+      if (doc.pageIds.length !== count) throw new Error("This saved workspace has an inconsistent page history.");
       set(({ documents, activeId }) => ({ documents: [...documents, doc], activeId: sample && activeId ? activeId : id }));
+      if (get().activeId === id) saveActiveCopy(doc.remember ? id : undefined);
       if (!password) void documentInfo(bytes).then((info) => edit(id, (current) => current.bytes === bytes ? { ...current, info } : current));
       return doc;
     },
@@ -88,7 +114,9 @@ export const useEditor = create<Store>((set, get) => {
       if (locked.has(id)) return {};
       const index = documents.findIndex((doc) => doc.id === id);
       const next = documents.filter((doc) => doc.id !== id);
-      return { documents: next, activeId: activeId === id ? next[Math.max(0, index - 1)]?.id : activeId };
+      const active = next[Math.max(0, index - 1)];
+      if (activeId === id) saveActiveCopy(active?.remember ? active.id : undefined);
+      return { documents: next, activeId: activeId === id ? active?.id : activeId };
     }),
     commit: async (id, operation) => {
       const doc = get().documents.find((item) => item.id === id);
@@ -106,7 +134,8 @@ export const useEditor = create<Store>((set, get) => {
         const info = await documentInfo(bytes);
         const history = [...doc.history.slice(0, doc.cursor), { operation, pageIds }];
         const savedCursor = doc.savedCursor > doc.cursor ? -1 : doc.savedCursor;
-        edit(id, (current) => ({ ...current, bytes, pageIds, history, cursor: history.length, info, savedCursor }));
+        const next = await persist({ ...doc, bytes, pageIds, history, cursor: history.length, info, savedCursor });
+        edit(id, () => next);
       } finally { locked.delete(id); }
     },
     travel: async (id, delta) => {
@@ -122,10 +151,36 @@ export const useEditor = create<Store>((set, get) => {
         }) : doc.original;
         await verifyPdf(bytes, pageIds.length);
         const info = await documentInfo(bytes);
-        edit(id, (current) => ({ ...current, bytes, pageIds, cursor, info }));
+        const next = await persist({ ...doc, bytes, pageIds, cursor, info });
+        edit(id, () => next);
       } finally { locked.delete(id); }
     },
-    setRemember: (id, remember) => edit(id, (document) => ({ ...document, remember })),
-    setSaved: (id, cursor) => edit(id, (document) => ({ ...document, savedCursor: cursor })),
+    remember: async (id) => {
+      const doc = get().documents.find((item) => item.id === id);
+      if (!doc || doc.password) return;
+      begin(id);
+      try {
+        const storageVersion = await saveRecent(doc, true);
+        edit(id, (current) => ({ ...current, remember: true, storageVersion, storageError: undefined }));
+        if (get().activeId === id) saveActiveCopy(id);
+      } finally { locked.delete(id); }
+    },
+    forget: async (id) => {
+      begin(id);
+      try {
+        await removeRecent(id);
+        edit(id, (current) => ({ ...current, remember: false, storageVersion: undefined, storageError: undefined }));
+        if (get().activeId === id) saveActiveCopy();
+      } finally { locked.delete(id); }
+    },
+    setSaved: async (id, cursor) => {
+      const doc = get().documents.find((item) => item.id === id);
+      if (!doc || cursor !== doc.cursor) return;
+      begin(id);
+      try {
+        const next = await persist({ ...doc, savedCursor: cursor });
+        edit(id, () => next);
+      } finally { locked.delete(id); }
+    },
   };
 });

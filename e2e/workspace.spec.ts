@@ -325,11 +325,85 @@ test("keeps the viewport chrome usable at mobile width", async ({ page }) => {
   expect(sheet!.x + sheet!.width).toBeLessThan(391);
 });
 
+async function recentFiles(page: Page) {
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Recent files", exact: true }).click();
+  return page.getByRole("dialog", { name: "Recent files" });
+}
+
+test("recovers an opted-in PDF with its original bytes, history, and workspace preferences", async ({ page }) => {
+  const doc = await PDFDocument.create();
+  doc.addPage([380, 500]).drawText("Original saved text", { x: 40, y: 410 });
+  const source = await doc.save();
+  await page.goto("/");
+  await upload(page, source, "Recovery.pdf");
+  await expect(page.locator(".textLayer")).toContainText("Original saved text");
+  const recent = await recentFiles(page);
+  await expect(recent.getByText("No documents are stored in this browser.")).toBeVisible();
+  await recent.getByRole("button", { name: "Save this PDF on this device" }).click();
+  await expect(recent.getByRole("button", { name: "Recovery.pdf", exact: true })).toBeVisible();
+  await recent.getByRole("button", { name: "Close dialog" }).click();
+  await page.getByRole("button", { name: "Use dark theme", exact: true }).click();
+  await selectRun(page, "Original saved text");
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("Recovered revision");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator(".textLayer")).toContainText("Recovered revision");
+  await expect(page.locator(".status-left")).toContainText("Saved on this device");
+  await page.reload();
+  await expect(page.locator(".textLayer")).toContainText("Recovered revision");
+  await expect(page.getByRole("button", { name: "Use light theme", exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.cookie)).toContain("pdfkit-theme=dark");
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.locator(".textLayer")).toContainText("Original saved text");
+  await page.reload();
+  await expect(page.locator(".textLayer")).toContainText("Original saved text");
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(page.locator(".textLayer")).toContainText("Recovered revision");
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  const [original] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("menuitem", { name: "Download original", exact: true }).click(),
+  ]);
+  expect(await readFile((await original.path())!)).toEqual(Buffer.from(source));
+  await save(page, "Preserved revision");
+  await recentFiles(page);
+  await recent.getByRole("button", { name: "Remove local copy of Recovery.pdf" }).click();
+  await expect(recent.getByText("No documents are stored in this browser.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Open a PDF" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use light theme", exact: true })).toBeVisible();
+});
+
+test("a tab with an older revision cannot recreate a deleted local copy", async ({ page, context }) => {
+  const doc = await PDFDocument.create();
+  doc.addPage([380, 500]).drawText("Stored revision", { x: 40, y: 410 });
+  await page.goto("/");
+  await upload(page, await doc.save(), "Shared device.pdf");
+  await expect(page.locator(".textLayer")).toContainText("Stored revision");
+  const recent = await recentFiles(page);
+  await recent.getByRole("button", { name: "Save this PDF on this device" }).click();
+  await expect(recent.getByRole("button", { name: "Shared device.pdf", exact: true })).toBeVisible();
+
+  const other = await context.newPage();
+  await other.goto("/");
+  await expect(other.locator(".textLayer")).toContainText("Stored revision");
+  await recent.getByRole("button", { name: "Remove local copy of Shared device.pdf" }).click();
+  await expect(recent.getByText("No documents are stored in this browser.")).toBeVisible();
+  await selectRun(other, "Stored revision");
+  await other.getByRole("textbox", { name: "Replacement text" }).fill("Open only");
+  await other.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(other.locator(".textLayer")).toContainText("Open only");
+  await expect(other.locator(".status-left")).toContainText("Local save failed");
+  const otherRecent = await recentFiles(other);
+  await expect(otherRecent.getByText("No documents are stored in this browser.")).toBeVisible();
+});
+
 test.describe("offline asset cache", () => {
   test.use({ serviceWorkers: "allow" });
 
   test("opens and edits a local PDF with the network disabled after setup", async ({ page, context }) => {
-    await sample(page);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Open a PDF" })).toBeVisible();
     await expect.poll(() => page.evaluate(async () => {
       const loaded = await caches.match(location.origin + "/engines/pdfium.wasm");
       return !!loaded && !!navigator.serviceWorker.controller;
@@ -344,6 +418,11 @@ test.describe("offline asset cache", () => {
       await selectRun(page, "The Atrium");
       await page.getByRole("textbox", { name: "Replacement text" }).fill("Offline edit");
       await page.getByRole("button", { name: "Apply replacement" }).click();
+      await expect(page.locator('[data-page="1"] .textLayer')).toContainText("Offline edit");
+      const recent = await recentFiles(page);
+      await recent.getByRole("button", { name: "Save this PDF on this device" }).click();
+      await expect(recent.getByRole("button", { name: "Offline.pdf", exact: true })).toBeVisible();
+      await page.reload();
       await expect(page.locator('[data-page="1"] .textLayer')).toContainText("Offline edit");
     } finally { await context.setOffline(false); }
   });

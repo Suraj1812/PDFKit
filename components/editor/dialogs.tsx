@@ -209,12 +209,17 @@ export function EditorDialog(props: DialogProps) {
     <div className="dialog-body dialog-action-list">{(focus === "tools" ? props.tools : props.organize).map((action) =>
       <ActionRow key={action.label} disabled={action.disabled} icon={action.icon ?? <Layers3 size={16} />} onClick={wrapAction(action, close)}>{action.label}</ActionRow>)}</div>
   </Modal>;
-  if (focus === "recent") return <Modal title="Recent files" description="Files appear here after you choose to save them on this device." close={close}>
+  if (focus === "recent") return <Modal title="Recent files" description="Saved copies and their edit history stay in this browser." close={close}>
     <div className="dialog-body">
-      {props.doc && !props.doc.password && !props.doc.sample && <button className="button secondary" onClick={props.remember}><ArrowDownToLine size={16} /> Save this PDF on this device</button>}
+      {props.doc && !props.doc.password && !props.doc.sample && !props.doc.remember &&
+        <button className="button secondary" disabled={busy} onClick={props.remember}><ArrowDownToLine size={16} /> Save this PDF on this device</button>}
+      {props.doc?.storageError && <p className="notice">{props.doc.storageError}</p>}
       {props.recent.length ? props.recent.map((file) => <div key={file.id} className="recent-row">
-        <button className="button ghost" onClick={() => props.openRecent(file)}><FileText size={17} /> {file.name}</button>
-        <IconButton name={`Remove local copy of ${file.name}`} onClick={() => props.deleteRecent(file)}><Trash2 size={16} /></IconButton>
+        <div className="recent-file">
+          <button className="button ghost" disabled={busy} onClick={() => props.openRecent(file)}><FileText size={17} /> {file.name}</button>
+          <p className="side-note">{new Intl.NumberFormat(undefined, { style: "unit", unit: "kilobyte", maximumFractionDigits: 1 }).format(file.size / 1024)} · {new Date(file.saved).toLocaleString()}</p>
+        </div>
+        <IconButton name={`Remove local copy of ${file.name}`} disabled={busy} onClick={() => props.deleteRecent(file)}><Trash2 size={16} /></IconButton>
       </div>) : <p className="side-note">No documents are stored in this browser.</p>}
       <button className="button ghost" onClick={() => { close(); props.openFile(); }}><FolderOpen size={16} /> Open a PDF</button>
     </div>

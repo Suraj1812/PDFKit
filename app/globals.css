@@ -235,7 +235,9 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .file-label input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .notice { margin: 0; color: var(--muted); background: var(--accent-soft); border-radius: 7px; padding: 8px 9px; font-size: 11px; line-height: 1.55; }
 .recent-row, .shortcut-list > div { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
-.recent-row .button { overflow: hidden; max-width: calc(100% - 33px); }
+.recent-file { min-width: 0; }
+.recent-file .button { overflow: hidden; max-width: 100%; justify-content: flex-start; }
+.recent-file .side-note { margin: 0 0 0 10px; }
 .ocr-page h3 { font-weight: 700; margin: 0 0 6px; }
 .ocr-words { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px; }
 .ocr-word { position: relative; font-size: 10px; color: var(--muted); }

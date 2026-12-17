@@ -1,6 +1,7 @@
 /* global self, caches */
 const CACHE_PREFIX = "pdfkit-static-";
-const CACHE = CACHE_PREFIX + "__PDFKIT_BUILD__";
+const CACHE = CACHE_PREFIX + "__PDFKIT_BUILD__" /* BUILD_REVISION */;
+const BUILD_ASSETS = [] /* BUILD_ASSETS */;
 
 const cacheablePath = (path) => path === "/" || ["/start/", "/privacy/", "/about/"].includes(path)
   || /^\/(?:_next\/static|engines|brand|fonts|samples)\//.test(path);
@@ -13,7 +14,11 @@ function assetUrl(input) {
   return url.href;
 }
 
-self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
+self.addEventListener("install", (event) => event.waitUntil((async () => {
+  const cache = await caches.open(CACHE);
+  await cache.addAll(BUILD_ASSETS);
+  await self.skipWaiting();
+})()));
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {

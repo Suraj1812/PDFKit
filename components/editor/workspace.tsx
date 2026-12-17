@@ -14,7 +14,8 @@ import { canvasBlob, isPasswordError, normalizeImage, openPdf, pageText, renderP
 import type { Box, Command as PdfCommand, Mark, NativeChange, NativeObject, OcrWord, Point } from "@/lib/pdf/model";
 import { parsePageRanges } from "@/lib/pdf/security";
 import { warmOfflineAssets } from "@/lib/storage/offline";
-import { listRecent, removeRecent, saveRecent, type Recent } from "@/lib/storage/recent";
+import { readActiveCopy, readPreferences, saveActiveCopy, savePreferences } from "@/lib/storage/preferences";
+import { listRecent, readRecent, type Recent } from "@/lib/storage/recent";
 import { useEditor } from "@/stores/editor";
 import { EditorDialog, type Action, type DialogName, type DialogState, type Output } from "./dialogs";
 import { Inspector, type Styling } from "./inspector";
@@ -48,6 +49,7 @@ export function Workspace() {
   const [leftWidth, setLeftWidth] = useState(214);
   const [rightWidth, setRightWidth] = useState(280);
   const [dark, setDark] = useState(false);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [pageId, setPageId] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [selection, setSelection] = useState<{ page: number; point: Point; bytes: Uint8Array }>();
@@ -128,7 +130,8 @@ export function Workspace() {
 
   useEffect(() => {
     let cancelled = false;
-    const showSample = new URLSearchParams(location.search).has("sample");
+    const params = new URLSearchParams(location.search);
+    const showSample = params.has("sample");
     if (showSample) {
       queueMicrotask(() => { if (!cancelled) setStatus("Opening sample…"); });
       sampleBytes ??= fetch("/samples/atrium.pdf").then(async (response) => {
@@ -138,11 +141,25 @@ export function Workspace() {
       void sampleBytes.then(async (bytes) => {
         if (!cancelled) await useEditor.getState().open({ name: "The Atrium Project.pdf", bytes, id: SAMPLE_ID, sample: true });
       }).catch((error) => { if (!cancelled) notify(messageOf(error), true); }).finally(() => { if (!cancelled) setStatus(""); });
+    } else if (!params.has("open")) {
+      const id = readActiveCopy();
+      if (id) {
+        queueMicrotask(() => { if (!cancelled) setStatus("Restoring saved PDF…"); });
+        void readRecent(id).then(async (saved) => {
+          if (cancelled || useEditor.getState().activeId) return;
+          if (saved) await useEditor.getState().open({ id, name: saved.name, bytes: saved.bytes, saved });
+          else saveActiveCopy();
+        }).catch((error) => { if (!cancelled) notify(messageOf(error), true); })
+          .finally(() => { if (!cancelled) setStatus(""); });
+      }
     }
-    const stored = localStorage.getItem("pdfkit-theme") === "dark";
+    const preferences = readPreferences();
     queueMicrotask(() => {
       if (cancelled) return;
-      setDark(stored);
+      setDark(!!preferences.dark);
+      if (preferences.view) setView(preferences.view);
+      if (preferences.zoom) setZoom(preferences.zoom);
+      setPreferencesReady(true);
       if (window.matchMedia("(max-width: 860px)").matches) setRight(false);
       if (window.matchMedia("(max-width: 640px)").matches) setLeft(false);
     });
@@ -150,6 +167,10 @@ export function Workspace() {
     void warmOfflineAssets();
     return () => { cancelled = true; };
   }, [notify, updateRecent]);
+
+  useEffect(() => {
+    if (preferencesReady) savePreferences({ dark, view, zoom });
+  }, [dark, preferencesReady, view, zoom]);
 
   useEffect(() => {
     if (!currentId || !currentBytes) return;
@@ -170,12 +191,8 @@ export function Workspace() {
   }, [currentId, currentBytes, notify, password]);
 
   useEffect(() => {
-    if (!doc?.remember || !currentBytes || !currentId) return;
-    let live = true;
-    void saveRecent({ id: currentId, name: doc.name, bytes: currentBytes })
-      .then(() => { if (live) updateRecent(); }).catch((error) => { if (live) notify(messageOf(error), true); });
-    return () => { live = false; };
-  }, [currentBytes, currentId, doc?.remember, doc?.name, notify, updateRecent]);
+    if (dialog?.name === "recent") updateRecent();
+  }, [dialog?.name, updateRecent]);
 
   useEffect(() => {
     let stale = false;
@@ -250,7 +267,7 @@ export function Workspace() {
 
   useEffect(() => {
     const unload = (event: BeforeUnloadEvent) => {
-      if (useEditor.getState().documents.some((item) => item.cursor !== item.savedCursor && !item.remember)) {
+      if (running.current || useEditor.getState().documents.some((item) => item.cursor !== item.savedCursor && (!item.remember || item.storageError))) {
         event.preventDefault();
       }
     };
@@ -270,7 +287,7 @@ export function Workspace() {
   }
   function resetView() {
     setPageId(""); setPicked([]); setSelection(undefined); setQuery(""); setResults([]); setSearching(false);
-    setRedactions({}); setTool("select"); setZoom("fitPage");
+    setRedactions({}); setTool("select");
     if (stage.current) stage.current.scrollTop = 0;
   }
   function choose(tool: Tool) {
@@ -322,9 +339,11 @@ export function Workspace() {
   async function apply(operation: PdfCommand, success = "Changes applied.") {
     if (!doc) return;
     await state.commit(doc.id, operation);
+    const storageError = useEditor.getState().documents.find(({ id }) => id === doc.id)?.storageError;
     setSelection(undefined);
     if (operation.type !== "native" && operation.type !== "mark" && operation.type !== "editLink" && operation.type !== "formValues") setRedactions({});
-    if (success) notify(success);
+    if (storageError) notify(storageError, true);
+    else if (success) notify(success);
   }
   function command(operation: PdfCommand, success?: string) {
     if (!editable || !signedOkay()) return;
@@ -480,7 +499,7 @@ export function Workspace() {
         await verifyPdf(output, pages.length);
         signal.throwIfAborted();
         download(output, name + ".pdf");
-        if (!range && !flatten && format === "pdf") state.setSaved(doc.id, doc.cursor);
+        if (!range && !flatten && format === "pdf") await state.setSaved(doc.id, doc.cursor);
         notify(format === "compressed" ? `Repackaged PDF downloaded. ${formatBytes(doc.bytes.length)} → ${formatBytes(output.length)}.` : "PDF verified and downloaded.");
         return;
       }
@@ -511,7 +530,8 @@ export function Workspace() {
 
   function closeDocument(id: string) {
     const item = state.documents.find((file) => file.id === id);
-    if (item?.cursor !== item?.savedCursor && !item?.remember && !window.confirm("Close this PDF and discard unsaved changes?")) return;
+    if (item && item.cursor !== item.savedCursor && (!item.remember || item.storageError)
+      && !window.confirm("Close this PDF and discard unsaved changes?")) return;
     state.close(id);
     if (id === currentId) resetView();
   }
@@ -529,10 +549,12 @@ export function Workspace() {
       case "undo": case "redo":
         if (doc) void run(id === "undo" ? "Restoring previous revision…" : "Restoring next revision…", async () => {
           await state.travel(doc.id, id === "undo" ? -1 : 1);
+          const storageError = useEditor.getState().documents.find(({ id }) => id === doc.id)?.storageError;
+          if (storageError) notify(storageError, true);
           setSelection(undefined); setRedactions({});
         });
         break;
-      case "theme": setDark(!dark); localStorage.setItem("pdfkit-theme", dark ? "light" : "dark"); break;
+      case "theme": setDark(!dark); break;
       case "fullscreen":
         if (document.fullscreenElement) void document.exitFullscreen().catch((error) => notify(messageOf(error), true));
         else if (workspace.current?.requestFullscreen) void workspace.current.requestFullscreen().catch((error) => notify(messageOf(error), true));
@@ -720,6 +742,7 @@ export function Workspace() {
       </div>}
     </div>
     <StatusBar page={page} count={count} scale={scale} mode={zoom} busy={busy} dirty={!!doc && doc.cursor !== doc.savedCursor}
+      storage={doc?.storageError ? "error" : doc?.remember ? "saved" : undefined}
       locked={viewOnly} onGo={go} onZoom={setZoom} onAction={action} onCancel={cancelable ? () => abort.current?.abort() : undefined} />
     <AnimatePresence>{flash && <motion.div className={`toast ${flash.error ? "error" : ""}`} role={flash.error ? "alert" : "status"}
       initial={{ opacity: 0, y: 9 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} key={flash.key}>
@@ -742,12 +765,16 @@ export function Workspace() {
         catch (error) { if (isPasswordError(error)) setDialog({ name: "password", description: "That password did not unlock the PDF. Try again." }); else throw error; }
       })}
       openRecent={(item) => void run("Opening saved PDF…", async () => {
-        await state.open({ name: item.name, id: item.id, bytes: item.bytes, remember: true }); resetView(); closeDialog();
+        const saved = await readRecent(item.id);
+        if (!saved) { updateRecent(); throw new Error("This copy was removed from the device."); }
+        await state.open({ name: saved.name, id: saved.id, bytes: saved.bytes, saved }); resetView(); closeDialog();
       })}
       deleteRecent={(item) => void run("Deleting saved copy…", async () => {
-        state.setRemember(item.id, false); await removeRecent(item.id); updateRecent(); notify("Local copy removed.");
+        await state.forget(item.id); updateRecent(); notify("Local copy removed.");
       })}
-      remember={() => { if (doc) { state.setRemember(doc.id, true); notify("Local saving enabled for this document."); } }}
+      remember={() => { if (doc) void run("Saving on this device…", async () => {
+        await state.remember(doc.id); updateRecent(); notify("Saved on this device.");
+      }); }}
       runOcr={runOcr} applyOcr={(result) => {
         if (!editable || !signedOkay()) return;
         closeDialog();

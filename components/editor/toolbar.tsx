@@ -138,14 +138,17 @@ export function Rail({ panel, visible, dark, action }: { panel: SidePanel; visib
   </nav>;
 }
 
-export function StatusBar({ page, count, scale, mode, busy, dirty, locked, onGo, onZoom, onAction, onCancel }: {
+export function StatusBar({ page, count, scale, mode, busy, dirty, locked, storage, onGo, onZoom, onAction, onCancel }: {
   page: number; count: number; scale: number; mode: ZoomMode; busy: string; dirty: boolean; locked: boolean;
+  storage?: "saved" | "error";
   onGo: (page: number) => void; onZoom: (mode: ZoomMode) => void; onAction: (action: string) => void; onCancel?: () => void;
 }) {
   return <footer className="status-bar">
     <div className="status-left">{busy ? <><span className="spinner small" /><span role="status">{busy}</span>
       {onCancel && <button className="text-button" onClick={onCancel}>Cancel</button>}</>
-      : <><span className={`status-dot ${dirty ? "unsaved" : ""}`} /><span>{locked ? "Read only" : dirty ? "Unsaved changes" : count ? "Ready" : "No document open"}</span></>}</div>
+      : <><span className={`status-dot ${storage === "error" || (dirty && !storage) ? "unsaved" : ""}`} />
+        <span>{locked ? "Read only" : storage === "error" ? "Local save failed" : storage === "saved" ? "Saved on this device"
+          : dirty ? "Unsaved changes" : count ? "Ready" : "No document open"}</span></>}</div>
     <div className="status-pagination">
       <IconButton name="Previous page" disabled={page <= 0} onClick={() => onGo(page - 1)}><ChevronLeft size={17} /></IconButton>
       <span>Page <strong>{count ? page + 1 : "—"}</strong> of {count}</span>

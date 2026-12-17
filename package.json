@@ -12,6 +12,7 @@
     "dev": "next dev",
     "prebuild": "npm run assets",
     "build": "next build",
+    "postbuild": "node scripts/prepare-offline.mjs",
     "preview": "node scripts/serve.mjs",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
