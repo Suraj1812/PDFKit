@@ -68,9 +68,6 @@ function SelectionEditor({ selected, update, remove, replaceImage, transform, re
         </label>
         <div className="small-property"><span>Original size</span><strong>{selected.size?.toFixed(1) ?? "—"} pt</strong></div>
         <div className="small-property"><span>Original color</span><strong><i style={{ background: selected.color }} /> {selected.color}</strong></div>
-        <div className="text-preview" style={{ color: selected.color, fontFamily: (font || selected.font)?.startsWith("Times") ? "Georgia, serif" : undefined }}>
-          <span>Text preview</span><div>{text || "—"}</div>
-        </div>
         <button className="button primary full" disabled={!text.trim() || (text === selected.text && !font)} onClick={() =>
           update(text, font === "upload" ? undefined : font || undefined, font === "upload" ? fontData : undefined)}>Apply replacement</button>
       </>}
@@ -100,14 +97,15 @@ export function Inspector({
   onText: (text: string, font?: string, fontData?: Uint8Array) => void; onDelete: () => void; onReplaceImage: () => void;
   onTransform: (dx: number, dy: number, scale: number, degrees: number) => void; report: (message: string) => void;
 }) {
-  const [tab, setTab] = useState("properties");
+  const [panel, setTab] = useState({ tab: "properties", selected });
+  const tab = selected && selected !== panel.selected ? "properties" : panel.tab;
   const hint = toolHints[tool];
   const styled = ["rectangle", "ellipse", "line", "arrow", "ink", "highlight", "text", "signature"].includes(tool);
   return <aside className="inspector" aria-label="Properties panel">
     <div className="panel-heading"><div><h2>Inspector</h2></div><IconButton name="Hide inspector" onClick={close}><PanelRightClose size={17} /></IconButton></div>
     <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs">
-      <button role="tab" aria-selected={tab === "properties"} onClick={() => setTab("properties")}>Properties</button>
-      <button role="tab" aria-selected={tab === "document"} onClick={() => setTab("document")}>Document</button>
+      <button role="tab" aria-selected={tab === "properties"} onClick={() => setTab({ tab: "properties", selected })}>Properties</button>
+      <button role="tab" aria-selected={tab === "document"} onClick={() => setTab({ tab: "document", selected })}>Document</button>
     </div>
     <div className="inspector-scroll">
       {tab === "document" ? <>

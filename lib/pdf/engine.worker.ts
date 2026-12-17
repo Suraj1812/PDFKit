@@ -1,6 +1,7 @@
 import { PDFDocument } from "pdf-lib";
-import { createNativeEngine, NativeDocument } from "./native";
+import { comparableText, createNativeEngine, NativeDocument, replacementError, type TextReplacement } from "./native";
 import { applyDocumentCommand, describeDocument, exportDocument, loadDocument } from "./document";
+import { replaceType3Text } from "./type3-text";
 import type { Request, Response } from "./worker-protocol";
 
 let engine: ReturnType<typeof createNativeEngine> | undefined;
@@ -36,22 +37,31 @@ async function process(request: Request) {
       for (const command of request.commands) {
         if (command.type === "native") {
           const api = await nativeEngine();
+          const original = bytes;
           const doc = NativeDocument.open(api, bytes);
+          const expected = new Map<number, TextReplacement[]>();
           try {
-            for (const { page, changes } of command.pages) doc.edit(page, changes);
+            for (const { page, changes } of command.pages) {
+              const replacements = doc.edit(page, changes);
+              if (replacements.length) expected.set(page, replacements);
+            }
             bytes = doc.save();
           } finally { doc.close(); }
 
+          if (!expected.size) continue;
           const reopened = NativeDocument.open(api, bytes);
           try {
-            for (const { page, changes } of command.pages) {
-              const objects = reopened.objects(page);
-              for (const change of changes) {
-                if (change.kind === "replaceText" && !objects.some((object) => object.text === change.text)) {
-                  throw new Error("The replacement text failed its round-trip check. Try a compatible font.");
-                }
+            for (const [page, replacements] of expected) {
+              const objects = new Map(reopened.objects(page).map((object) => [object.index, object]));
+              for (const { index, text, originalFont } of replacements) {
+                const actual = objects.get(index)?.text;
+                if (!actual || comparableText(actual) !== comparableText(text)) throw replacementError(originalFont);
               }
             }
+          } catch (error) {
+            const result = await replaceType3Text(api, original, command).catch(() => undefined);
+            if (!result) throw error;
+            bytes = result;
           } finally { reopened.close(); }
         } else {
           bytes = await applyDocumentCommand(bytes, command);

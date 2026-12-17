@@ -12,6 +12,19 @@ export type Tool = "select" | "hand" | "editText" | "editObject" | "text" | "ima
 export type Placement = { page: number; box: Box; points: Point[] };
 type PageLink = { id: string; box: Box; url?: string; dest?: unknown; contents?: string };
 
+export function objectAtPoint(objects: NativeObject[], point: Point, tool: Tool) {
+  return objects
+    .filter(({ kind }) => tool === "editText" ? kind === "text" : kind !== "text")
+    .map((object) => {
+      const { x, y, width, height } = object.box;
+      const dx = Math.max(x - point.x, 0, point.x - x - width);
+      const dy = Math.max(y - point.y, 0, point.y - y - height);
+      return { object, distance: Math.hypot(dx, dy), area: width * height };
+    })
+    .filter(({ distance }) => distance <= 2)
+    .sort((a, b) => a.distance - b.distance || a.area - b.area)[0]?.object;
+}
+
 export function useNearPage<T extends HTMLElement>(margin = "360px") {
   const ref = useRef<T>(null);
   const [near, setNear] = useState(false);
@@ -40,11 +53,11 @@ function highlightText(container: HTMLDivElement, query: string) {
 }
 
 export function PageSurface({
-  pdf, index, scale, active, tool, objects, selected, query, redactions, onPage, onSelect, onPlace, onDestination, onNote,
+  pdf, index, scale, active, tool, objects, selected, query, redactions, onPage, onInspect, onPlace, onDestination, onNote,
 }: {
   pdf: PDFDocumentProxy; index: number; scale: number; active: boolean; tool: Tool; objects: NativeObject[];
   selected?: NativeObject; query: string; redactions: Box[]; onPage: (i: number) => void;
-  onSelect: (object?: NativeObject, index?: number) => void; onPlace: (placement: Placement) => void;
+  onInspect: (index: number, point: Point) => void; onPlace: (placement: Placement) => void;
   onDestination: (destination: unknown) => void; onNote: (text: string) => void;
 }) {
   const { ref, near } = useNearPage<HTMLElement>();
@@ -128,20 +141,11 @@ export function PageSurface({
   const inspect = tool === "editText" || tool === "editObject";
   const drawing = tool !== "select" && tool !== "hand" && !inspect;
   const coords = (event: PointerEvent<HTMLDivElement>) => cssPointer(event.currentTarget, event.clientX, event.clientY);
-  function hit(point: Point) {
-    if (!matrix) return;
-    const pdfPoint = transformPoint(inverse(matrix), point);
-    return objects.filter(({ kind, box }) =>
-      (tool === "editText" ? kind === "text" : kind !== "text")
-      && pdfPoint.x >= box.x - 2 && pdfPoint.x <= box.x + box.width + 2
-      && pdfPoint.y >= box.y - 2 && pdfPoint.y <= box.y + box.height + 2)
-      .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height)[0];
-  }
 
   function down(event: PointerEvent<HTMLDivElement>) {
     if (!matrix || event.button !== 0) return;
     onPage(index);
-    if (inspect) { onSelect(hit(coords(event)), index); return; }
+    if (inspect) { onInspect(index, transformPoint(inverse(matrix), coords(event))); return; }
     if (!drawing) return;
     event.preventDefault();
     const point = coords(event);
@@ -152,7 +156,7 @@ export function PageSurface({
 
   function move(event: PointerEvent<HTMLDivElement>) {
     const next = coords(event);
-    if (inspect) setHover(hit(next));
+    if (inspect && matrix) setHover(objectAtPoint(objects, transformPoint(inverse(matrix), next), tool));
     const start = pointer.current;
     if (!start || start.id !== event.pointerId) return;
     if (tool === "ink" || tool === "signature") {
@@ -193,7 +197,12 @@ export function PageSurface({
     <div className={`pdf-sheet tool-${tool}`} style={{ width, height, "--scale-factor": scale, "--total-scale-factor": scale } as React.CSSProperties}
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => setHover(undefined)}
       onPointerCancel={() => { pointer.current = null; setDraft([]); }}
-      onContextMenu={(event) => { if (inspect) { event.preventDefault(); onPage(index); onSelect(hit({ x: event.clientX - event.currentTarget.getBoundingClientRect().left, y: event.clientY - event.currentTarget.getBoundingClientRect().top }), index); } }}>
+      onContextMenu={(event) => {
+        if (!inspect || !matrix) return;
+        event.preventDefault();
+        onPage(index);
+        onInspect(index, transformPoint(inverse(matrix), cssPointer(event.currentTarget, event.clientX, event.clientY)));
+      }}>
       {near && <>
         <canvas ref={canvasRef} aria-hidden="true" />
         <div className={`textLayer ${inspect || drawing ? "inert-layer" : ""}`} ref={textRef} />

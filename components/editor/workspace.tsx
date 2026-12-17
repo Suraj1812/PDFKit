@@ -11,14 +11,14 @@ import { engine } from "@/lib/pdf/engine";
 import { objectTransform } from "@/lib/pdf/coordinates";
 import { download, sanitizedExport } from "@/lib/pdf/download";
 import { canvasBlob, isPasswordError, normalizeImage, openPdf, pageText, renderPage, searchDocument, verifyPdf, type PDFDocumentProxy } from "@/lib/pdf/renderer";
-import type { Box, Command as PdfCommand, Mark, NativeChange, NativeObject, OcrWord } from "@/lib/pdf/model";
+import type { Box, Command as PdfCommand, Mark, NativeChange, NativeObject, OcrWord, Point } from "@/lib/pdf/model";
 import { parsePageRanges } from "@/lib/pdf/security";
 import { warmOfflineAssets } from "@/lib/storage/offline";
 import { listRecent, removeRecent, saveRecent, type Recent } from "@/lib/storage/recent";
 import { useEditor } from "@/stores/editor";
 import { EditorDialog, type Action, type DialogName, type DialogState, type Output } from "./dialogs";
 import { Inspector, type Styling } from "./inspector";
-import { PageSurface, type Placement, type Tool } from "./page-surface";
+import { objectAtPoint, PageSurface, type Placement, type Tool } from "./page-surface";
 import { Sidebar, type SearchResult, type SidePanel } from "./sidebar";
 import { Header, Rail, StatusBar, Toolbar, type Ribbon, type ViewMode, type ZoomMode } from "./toolbar";
 import { IconButton } from "./ui";
@@ -50,8 +50,8 @@ export function Workspace() {
   const [dark, setDark] = useState(false);
   const [pageId, setPageId] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
-  const [object, setObject] = useState<NativeObject>();
-  const [pageObjects, setPageObjects] = useState<NativeObject[]>([]);
+  const [selection, setSelection] = useState<{ page: number; point: Point; bytes: Uint8Array }>();
+  const [inspectedPage, setInspectedPage] = useState<{ page: number; bytes: Uint8Array; objects: NativeObject[] }>();
   const [view, setView] = useState<ViewMode>("continuous");
   const [zoom, setZoom] = useState<ZoomMode>("fitPage");
   const [limits, setLimits] = useState({ width: 800, height: 680 });
@@ -95,6 +95,9 @@ export function Workspace() {
   const currentId = doc?.id;
   const currentBytes = doc?.bytes;
   const password = doc?.password;
+  const pageObjects = inspectedPage?.page === page && inspectedPage.bytes === rendered?.bytes ? inspectedPage.objects : [];
+  const object = selection?.page === page && selection.bytes === currentBytes && rendered?.bytes === currentBytes
+    ? objectAtPoint(pageObjects, selection.point, tool) : undefined;
 
   const notify = useCallback((text: string, error = false) => setFlash({ text, error, key: Date.now() }), [setFlash]);
   useEffect(() => {
@@ -187,7 +190,7 @@ export function Workspace() {
     if (!currentBytes || viewOnly || !["editText", "editObject"].includes(tool)) return;
     let stale = false;
     void engine.run("objects", { bytes: currentBytes, page })
-      .then((values) => { if (!stale) setPageObjects(values); })
+      .then((objects) => { if (!stale) setInspectedPage({ page, bytes: currentBytes, objects }); })
       .catch((error) => { if (!stale) notify(messageOf(error), true); });
     return () => { stale = true; };
   }, [currentBytes, page, tool, viewOnly, notify]);
@@ -266,15 +269,14 @@ export function Workspace() {
     file.current.click();
   }
   function resetView() {
-    setPageId(""); setPicked([]); setObject(undefined); setPageObjects([]); setQuery(""); setResults([]); setSearching(false);
+    setPageId(""); setPicked([]); setSelection(undefined); setQuery(""); setResults([]); setSearching(false);
     setRedactions({}); setTool("select"); setZoom("fitPage");
     if (stage.current) stage.current.scrollTop = 0;
   }
   function choose(tool: Tool) {
     if (!["select", "hand"].includes(tool) && !editable) return;
     setTool(tool);
-    setObject(undefined);
-    if (!["editText", "editObject"].includes(tool)) setPageObjects([]);
+    setSelection(undefined);
     if (!["select", "hand"].includes(tool)) setRight(true);
     if (tool === "highlight") setStyle({ ...style, color: "#ffd34f", opacity: .42 });
     else if (style.color === "#ffd34f") setStyle(initialStyle);
@@ -282,8 +284,7 @@ export function Workspace() {
   function pickPage(index: number) {
     if (index === page) return;
     setPageId(currentIds[index] || "");
-    setPageObjects([]);
-    setObject(undefined);
+    setSelection(undefined);
   }
   function go(index: number) {
     if (index < 0 || index >= count) return;
@@ -321,8 +322,7 @@ export function Workspace() {
   async function apply(operation: PdfCommand, success = "Changes applied.") {
     if (!doc) return;
     await state.commit(doc.id, operation);
-    setObject(undefined);
-    setPageObjects([]);
+    setSelection(undefined);
     if (operation.type !== "native" && operation.type !== "mark" && operation.type !== "formValues") setRedactions({});
     if (success) notify(success);
   }
@@ -529,7 +529,7 @@ export function Workspace() {
       case "undo": case "redo":
         if (doc) void run(id === "undo" ? "Restoring previous revision…" : "Restoring next revision…", async () => {
           await state.travel(doc.id, id === "undo" ? -1 : 1);
-          setObject(undefined); setPageObjects([]); setRedactions({});
+          setSelection(undefined); setRedactions({});
         });
         break;
       case "theme": setDark(!dark); localStorage.setItem("pdfkit-theme", dark ? "light" : "dark"); break;
@@ -552,7 +552,7 @@ export function Workspace() {
     keyboard.current = (event) => {
       const modifier = event.metaKey || event.ctrlKey;
       const typing = event.target instanceof HTMLElement && !!event.target.closest("input, textarea, select, [contenteditable=true]");
-      if (event.key === "Escape") { if (!dialog) { setObject(undefined); setTool("select"); } return; }
+      if (event.key === "Escape") { if (!dialog) { setSelection(undefined); setTool("select"); } return; }
       if (modifier && event.key.toLowerCase() === "o") { event.preventDefault(); action("open"); return; }
       if (modifier && event.key.toLowerCase() === "s" && doc) { event.preventDefault(); action("export"); return; }
       if (modifier && event.key.toLowerCase() === "k") { event.preventDefault(); action("palette"); return; }
@@ -677,7 +677,12 @@ export function Workspace() {
           {visible.filter((index) => index < pdf.numPages).map((index) => <PageSurface key={currentIds[index] ?? index}
             pdf={pdf} index={index} scale={scale} active={index === page} tool={tool} objects={index === page ? pageObjects : []}
             selected={index === page ? object : undefined} query={query.trim()} redactions={redactions[currentIds[index]] ?? []}
-            onPage={pickPage} onSelect={(next, selectedPage) => { if (selectedPage === page) setObject(next); }}
+            onPage={pickPage} onInspect={(selectedPage, point) => {
+              if (editable && currentBytes === rendered?.bytes && currentBytes) {
+                setSelection({ page: selectedPage, point, bytes: currentBytes });
+                setRight(true);
+              }
+            }}
             onPlace={place} onDestination={(value) => void goDestination(value)} onNote={(description) => setDialog({
               name: "place", tool: "note", description, placement: { page, box: { x: 0, y: 0, width: 0, height: 0 }, points: [] },
             })} />)}

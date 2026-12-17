@@ -195,8 +195,6 @@ svg { flex-shrink: 0; }
 .small-property { display: flex; justify-content: space-between; align-items: center; gap: 9px; color: var(--muted); font-size: 11px; }
 .small-property strong { text-align: right; color: var(--fg); font-weight: 620; overflow-wrap: anywhere; }
 .small-property i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
-.text-preview { border: 1px solid var(--border); border-radius: 6px; background: #fff; color: #222133; padding: 8px; overflow-wrap: anywhere; font-size: 16px; }
-.text-preview > span { display: block; font: 550 10px "Inter Variable", sans-serif; color: #68677d; padding-bottom: 7px; }
 .status-bar { min-height: 40px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; padding: 0 14px; background: var(--bg); border-top: 1px solid var(--border); flex-shrink: 0; color: var(--muted); font-size: 11px; z-index: 6; }
 .status-left, .status-pagination, .status-view { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .status-left { overflow: hidden; }

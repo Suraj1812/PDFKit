@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { PDFDocument, StandardFonts, degrees } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
+import { PDFDocument, PDFName, StandardFonts, degrees, rgb } from "pdf-lib";
 
 async function sample(page: Page) {
   await page.goto("/?sample=1");
@@ -58,12 +59,11 @@ test("renders, searches, and uses bookmarks on the built site", async ({ page })
   await expect(page.locator(".status-pagination")).toHaveText("Page 2 of 3");
 });
 
-test("writes native text, previews it, preserves original bytes, and exports a reopenable revision", async ({ page }) => {
+test("writes native text, preserves original bytes, and exports a reopenable revision", async ({ page }) => {
   await sample(page);
   const untouched = await pagePatch(page);
   await selectRun(page, "The Atrium");
   await page.getByRole("textbox", { name: "Replacement text" }).fill("The Courtyard");
-  await expect(page.locator(".text-preview")).toContainText("The Courtyard");
   await page.getByRole("button", { name: "Apply replacement" }).click();
   await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Courtyard", { timeout: 14000 });
   await expect(page.locator('[data-page="1"] .textLayer')).not.toContainText("The Atrium");
@@ -84,6 +84,64 @@ test("writes native text, previews it, preserves original bytes, and exports a r
     page.getByRole("menuitem", { name: "Download original" }).click(),
   ]);
   expect(await readFile((await download.path())!)).toEqual(modified);
+});
+
+test("uses an embedded glyph from another run and preserves the selected run's appearance", async ({ page }) => {
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const font = await doc.embedFont(await readFile("public/fonts/NotoSansDevanagari-Regular.ttf"), { subset: true });
+  const sheet = doc.addPage([300, 360]);
+  sheet.drawText("3", { x: 50, y: 270, font, size: 26, color: rgb(.29, .29, .29), opacity: .6 });
+  sheet.drawText("4", { x: 50, y: 170, font, size: 13, color: rgb(.1, .2, .7) });
+  await page.goto("/?open=1");
+  await upload(page, await doc.save());
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("3");
+  await selectRun(page, "3");
+  await expect(page.getByText("26.0 pt")).toBeVisible();
+  await expect(page.getByText("#4a4a4a")).toBeVisible();
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("4");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer [data-studio-text="4"]')).toHaveCount(2);
+  const edited = await save(page, "Embedded glyph");
+  await upload(page, edited, "Embedded glyph.pdf");
+  await expect(page.locator('[data-page="1"] .textLayer [data-studio-text="4"]')).toHaveCount(2);
+  await selectRun(page, "4");
+  await expect(page.getByText("26.0 pt")).toBeVisible();
+  await expect(page.getByText("#4a4a4a")).toBeVisible();
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("8");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "The original font could not render this replacement" })).toBeVisible();
+  await expect(page.locator('[data-page="1"] .textLayer [data-studio-text="4"]')).toHaveCount(2);
+});
+
+test("edits text drawn by an unnamed Type 3 font in its original page stream", async ({ page }) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([300, 360]);
+  const { context } = doc;
+  const glyph = (path: string) => context.register(context.flateStream(`600 0 0 0 600 700 d1 ${path}`));
+  const font = context.obj({
+    Type: "Font", Subtype: "Type3", FontBBox: [0, 0, 600, 700], FontMatrix: [.001, 0, 0, .001, 0, 0],
+    FirstChar: 51, LastChar: 52, Widths: [600, 600],
+    Encoding: { Type: "Encoding", Differences: [51, "three", "four"] },
+    CharProcs: { three: glyph("100 0 420 700 re f"), four: glyph("200 0 280 700 re f") },
+  });
+  sheet.node.setFontDictionary(PDFName.of("Custom"), context.register(font));
+  sheet.node.addContentStream(context.register(context.flateStream(
+    "0.29 0.29 0.29 rg BT /Custom 26 Tf 1 0 0 1 50 270 Tm <33> Tj ET BT /Custom 13 Tf 1 0 0 1 50 170 Tm [<34>] TJ ET",
+  )));
+  await page.goto("/?open=1");
+  await upload(page, await doc.save());
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("3");
+  await selectRun(page, "3");
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("4");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer [data-studio-text="4"]')).toHaveCount(2);
+  const edited = await save(page, "Type 3 glyph");
+  await upload(page, edited, "Type 3 glyph.pdf");
+  await expect(page.locator('[data-page="1"] .textLayer [data-studio-text="4"]')).toHaveCount(2);
+  await selectRun(page, "4");
+  await expect(page.getByText("26.0 pt")).toBeVisible();
+  await expect(page.getByText("#4a4a4a")).toBeVisible();
 });
 
 test("organizes rotated and mixed-size pages and preserves page order through export", async ({ page }) => {

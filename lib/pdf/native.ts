@@ -11,6 +11,16 @@ type Engine = WrappedPdfiumModule & { pdfium: WrappedPdfiumModule["pdfium"] & {
 } };
 const utf16 = new TextDecoder("utf-16le");
 const utf8 = new TextDecoder();
+export const comparableText = (text: string) => text.normalize("NFC").replace(/ +/g, " ").trim();
+
+export type TextReplacement = { index: number; text: string; originalFont: boolean };
+export const textTargetMark = "PDFKitTextTarget";
+
+export function replacementError(originalFont: boolean) {
+  return new Error(originalFont
+    ? "The original font could not render this replacement. Upload the full version of the same font to keep its appearance."
+    : "The selected font could not render this replacement.");
+}
 
 export async function createNativeEngine(wasmBinary: ArrayBuffer) {
   const api = await init({ wasmBinary });
@@ -111,9 +121,28 @@ export class NativeDocument {
     });
   }
 
-  edit(index: number, changes: NativeChange[]) {
-    this.page(index, (page) => {
+  textTargets(pageIndex: number, indexes: number[]) {
+    return this.page(pageIndex, (page) => this.memory(4, (ptr) => indexes.map((index) => {
       const api = this.api;
+      const obj = api.FPDFPage_GetObject(page, index);
+      if (api.FPDFPageObj_GetType(obj) !== 1) return undefined;
+      for (let i = api.FPDFPageObj_CountMarks(obj) - 1; i >= 0; i--) {
+        const mark = api.FPDFPageObj_GetMark(obj, i);
+        if (api.FPDFPageObjMark_GetParamIntValue(mark, textTargetMark, ptr)) {
+          return api.pdfium.HEAPU32[ptr / 4];
+        }
+      }
+      return undefined;
+    })));
+  }
+
+  edit(index: number, changes: NativeChange[]) {
+    return this.page(index, (page) => {
+      const api = this.api;
+      const replacements = new Map<number, Omit<TextReplacement, "index">>();
+      if (new Set(changes.map((change) => change.index)).size !== changes.length) {
+        throw new Error("The same object cannot be edited twice in one operation.");
+      }
       const targets = changes.map((change) => ({ change, obj: api.FPDFPage_GetObject(page, change.index) }));
       for (const { change, obj } of targets) {
         if (!obj) throw new Error("The selected object could not be found.");
@@ -125,10 +154,20 @@ export class NativeDocument {
         } else if (change.kind === "replaceImage") {
           this.replaceImage(page, obj, change);
         } else {
-          this.replaceText(page, obj, change);
+          const replacement = this.replaceText(page, obj, change);
+          replacements.set(replacement, { text: change.text, originalFont: !change.font && !change.fontData });
+        }
+      }
+      const expected: TextReplacement[] = [];
+      if (replacements.size) {
+        const count = api.FPDFPage_CountObjects(page);
+        for (let i = 0; i < count; i++) {
+          const match = replacements.get(api.FPDFPage_GetObject(page, i));
+          if (match) expected.push({ index: i, ...match });
         }
       }
       if (!api.FPDFPage_GenerateContent(page)) throw new Error("The modified page could not be saved.");
+      return expected;
     });
   }
 
@@ -141,24 +180,17 @@ export class NativeDocument {
 
   private replaceText(page: number, obj: number, change: Extract<NativeChange, {kind: "replaceText"}>) {
     const api = this.api;
-    if (!change.text || /[\u0000-\u001F]/.test(change.text)) throw new Error("Enter a single line of printable text.");
+    if (!change.text.trim() || /[\u0000-\u001F\u007F\u2028\u2029]/.test(change.text)) throw new Error("Enter a single line of printable text.");
+    if (api.FPDFPageObj_GetType(obj) !== 1) throw new Error("The selected object is not text.");
     const originalFont = api.FPDFTextObj_GetFont(obj);
     const length = api.FPDFFont_GetBaseFontName(originalFont, 0, 0);
     const name = this.string(length, (mem) => api.FPDFFont_GetBaseFontName(originalFont, mem, length), utf8);
     const font = change.font || name;
     const known = Object.values(StandardFonts).find((value) => value === font);
     if (!change.fontData && change.font && !known) throw new Error("Select a supported replacement font.");
-    if (!change.fontData && known) {
+    if (!change.fontData && known && (change.font || api.FPDFFont_GetIsEmbedded(originalFont) !== 1)) {
       try { StandardFontEmbedder.for(known as unknown as Parameters<typeof StandardFontEmbedder.for>[0]).encodeText(change.text); }
       catch { throw new Error("This font lacks some characters. Choose a compatible uploaded TrueType font."); }
-    } else if (!change.fontData) {
-      const textPage = api.FPDFText_LoadPage(page);
-      let previous = "";
-      try { previous = this.describeOne(obj, textPage, change.index)?.text ?? ""; }
-      finally { if (textPage) api.FPDFText_ClosePage(textPage); }
-      if ([...change.text].some((glyph) => !previous.includes(glyph))) {
-        throw new Error("This embedded or custom font could have an incomplete glyph map. Choose a standard font or upload a TrueType font.");
-      }
     }
 
     let replacement = 0;
@@ -191,6 +223,9 @@ export class NativeDocument {
             const [r, g, b, a] = offsets.map((i) => api.pdfium.HEAPU32[i / 4]);
             api.FPDFPageObj_SetStrokeColor(replacement, r, g, b, a);
           }
+          if (api.FPDFPageObj_GetStrokeWidth(obj, ptr)) {
+            api.FPDFPageObj_SetStrokeWidth(replacement, api.pdfium.HEAPF32[ptr / 4]);
+          }
           api.FPDFTextObj_SetTextRenderMode(replacement, api.FPDFTextObj_GetTextRenderMode(obj));
         });
       }
@@ -202,11 +237,19 @@ export class NativeDocument {
         if (!api.FPDFText_SetText(replacement || obj, ptr)) throw new Error("The font could not encode this replacement.");
       });
       if (replacement) {
+        const count = api.FPDFPage_CountObjects(page);
+        let position = 0;
+        while (position < count && api.FPDFPage_GetObject(page, position) !== obj) position++;
+        if (position === count || !api.FPDFPage_InsertObjectAtIndex(page, replacement, position)) {
+          throw new Error("The replacement could not be placed at the original text position.");
+        }
+        const inserted = replacement;
+        replacement = 0;
         if (!api.FPDFPage_RemoveObject(page, obj)) throw new Error("The original text could not be removed.");
         api.FPDFPageObj_Destroy(obj);
-        api.FPDFPage_InsertObject(page, replacement);
-        replacement = 0;
+        return inserted;
       }
+      return obj;
     } finally {
       if (replacement) api.FPDFPageObj_Destroy(replacement);
       if (fontHandle) api.FPDFFont_Close(fontHandle);
