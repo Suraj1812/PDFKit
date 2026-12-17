@@ -18,6 +18,7 @@ import {
   Upload,
 } from "lucide-react";
 import type { DocumentInfo, NativeObject } from "@/lib/pdf/model";
+import type { PageLink } from "@/lib/pdf/annotations";
 import { readFont } from "@/lib/pdf/renderer";
 import type { TextRow } from "@/lib/pdf/text-selection";
 import { ActionRow, IconButton } from "./ui";
@@ -59,7 +60,6 @@ export const toolHints: Partial<Record<Tool, string>> = {
 function SelectionEditor({
   selected,
   update,
-  addLink,
   remove,
   replaceImage,
   transform,
@@ -68,7 +68,6 @@ function SelectionEditor({
 }: {
   selected: NativeObject;
   update: (text: string, font?: string, fontData?: Uint8Array) => void;
-  addLink: () => void;
   remove: () => void;
   replaceImage: () => void;
   transform: (dx: number, dy: number, scale: number, degrees: number) => void;
@@ -164,9 +163,6 @@ function SelectionEditor({
               }
             >
               Apply replacement
-            </button>
-            <button className="button secondary full" onClick={addLink}>
-              <Link2 size={15} /> Add link
             </button>
           </>
         )}
@@ -267,6 +263,57 @@ function TextBlockEditor({
   );
 }
 
+function SelectionLinks({
+  links,
+  failed,
+  add,
+  edit,
+}: {
+  links?: PageLink[];
+  failed: boolean;
+  add: () => void;
+  edit: (link: PageLink) => void;
+}) {
+  return (
+    <section className="inspector-section" aria-label="Selection links">
+      <h3>Link</h3>
+      {links?.length ? (
+        links.map((link) => (
+          <div className="selection-link" key={link.id}>
+            {link.url ? (
+              <a href={link.url} target="_blank" rel="noopener noreferrer">
+                {link.url}
+              </a>
+            ) : (
+              <span>
+                {typeof link.dest === "string"
+                  ? link.dest
+                  : link.dest
+                    ? "Page in this PDF"
+                    : "Destination unavailable"}
+              </span>
+            )}
+            <button
+              className="button secondary full"
+              onClick={() => edit(link)}
+            >
+              <Link2 size={15} /> Edit link
+            </button>
+          </div>
+        ))
+      ) : links ? (
+        <button className="button secondary full" onClick={add}>
+          <Link2 size={15} /> Add link
+        </button>
+      ) : (
+        <p className="side-note">
+          {failed ? "Link details unavailable." : "Checking for links…"}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function Inspector({
   tool,
   selected,
@@ -284,7 +331,10 @@ export function Inspector({
   onText,
   onSelectLine,
   onReplaceRows,
+  links,
+  linkLookupFailed,
   onAddLink,
+  onEditLink,
   onDelete,
   onReplaceImage,
   onTransform,
@@ -305,6 +355,9 @@ export function Inspector({
   onQuickAction: (key: string) => void;
   onText: (text: string, font?: string, fontData?: Uint8Array) => void;
   onAddLink: () => void;
+  onEditLink: (link: PageLink) => void;
+  links?: PageLink[];
+  linkLookupFailed: boolean;
   onDelete: () => void;
   onReplaceImage: () => void;
   onSelectLine?: () => void;
@@ -357,6 +410,14 @@ export function Inspector({
         </button>
       </div>
       <div className="inspector-scroll">
+        {tab === "properties" && selected?.kind === "text" && !viewOnly && (
+          <SelectionLinks
+            links={links}
+            failed={linkLookupFailed}
+            add={onAddLink}
+            edit={onEditLink}
+          />
+        )}
         {tab === "document" ? (
           <>
             <div className="inspector-section">
@@ -425,7 +486,6 @@ export function Inspector({
             key={`${page}-${selected.index}-${revision}`}
             selected={selected}
             update={onText}
-            addLink={onAddLink}
             selectLine={onSelectLine}
             remove={onDelete}
             replaceImage={onReplaceImage}

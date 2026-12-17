@@ -21,7 +21,10 @@ import {
   loadRenderer,
   type PDFDocumentProxy,
 } from "@/lib/pdf/renderer";
-import { safeLink } from "@/lib/pdf/security";
+import {
+  readPageAnnotations,
+  type PageAnnotation,
+} from "@/lib/pdf/annotations";
 
 export type Tool =
   | "select"
@@ -43,11 +46,11 @@ export type Tool =
   | "signature"
   | "redact"
   | "field";
-export type Placement = { page: number; box: Box; points: Point[] };
-type PageAnnotation = PdfLink & {
-  dest?: unknown;
-  contents?: string;
-  isLink?: boolean;
+export type Placement = {
+  page: number;
+  box: Box;
+  points: Point[];
+  linkRegions?: Box[];
 };
 
 export function objectAtPoint(
@@ -143,7 +146,15 @@ export function PageSurface({
   const [draft, setDraft] = useState<Point[]>([]);
   const [size, setSize] = useState({ width: 612, height: 792 });
   const [viewport, setViewport] = useState<PageViewport>();
-  const [links, setLinks] = useState<PageAnnotation[]>([]);
+  const [pageAnnotations, setPageAnnotations] = useState<{
+    pdf: PDFDocumentProxy;
+    index: number;
+    links: PageAnnotation[];
+  }>();
+  const links =
+    pageAnnotations?.pdf === pdf && pageAnnotations.index === index
+      ? pageAnnotations.links
+      : [];
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [imageOnly, setImageOnly] = useState(false);
@@ -193,7 +204,7 @@ export function PageSurface({
         if (cancelled) return;
         setReady(true);
         const [annotations, textContent, { TextLayer }] = await Promise.all([
-          page.getAnnotations({ intent: "display" }),
+          readPageAnnotations(page),
           page.getTextContent(),
           loadRenderer(),
         ]);
@@ -201,32 +212,7 @@ export function PageSurface({
         setImageOnly(
           !textContent.items.some((item) => "str" in item && item.str.trim()),
         );
-        setLinks(
-          annotations.flatMap((item): PageAnnotation[] => {
-            const [left, bottom, right, top] = item.rect ?? [];
-            if (![left, bottom, right, top].every(Number.isFinite)) return [];
-            const box = {
-              x: left,
-              y: bottom,
-              width: right - left,
-              height: top - bottom,
-            };
-            if (item.subtype === "Link") {
-              const rawUrl: unknown = item.unsafeUrl;
-              const legacy =
-                typeof rawUrl === "string" && rawUrl.startsWith("\xfe\xff")
-                  ? new TextDecoder("utf-16be").decode(
-                      Uint8Array.from(rawUrl, (char) => char.charCodeAt(0)),
-                    )
-                  : undefined;
-              const url = safeLink(item.url ?? legacy ?? "");
-              return [{ id: item.id, box, url, dest: item.dest, isLink: true }];
-            }
-            if (item.subtype === "Text" && item.contentsObj?.str)
-              return [{ id: item.id, box, contents: item.contentsObj.str }];
-            return [];
-          }),
-        );
+        setPageAnnotations({ pdf, index, links: annotations });
         container.replaceChildren();
         textLayer = new TextLayer({
           textContentSource: textContent,
@@ -411,56 +397,66 @@ export function PageSurface({
             />
             {(tool === "select" || tool === "link") &&
               matrix &&
-              links.map((link) => {
-                const box = transformBox(matrix, link.box);
-                const style = {
-                  left: box.x,
-                  top: box.y,
-                  width: box.width,
-                  height: box.height,
-                };
-                if (tool === "link")
-                  return link.isLink ? (
-                    <button
-                      key={link.id}
-                      type="button"
-                      className="document-link edit-link"
-                      title={link.url ?? "PDF link"}
-                      aria-label={
-                        link.url ? `Edit link to ${link.url}` : "Edit PDF link"
-                      }
-                      style={style}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={() => onEditLink(index, link)}
-                    />
-                  ) : null;
-                if (!link.url && !link.dest && !link.contents) return null;
-                return link.url ? (
-                  <a
-                    key={link.id}
-                    className="document-link"
-                    href={link.url}
-                    aria-label="Open external PDF link"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={style}
-                  />
-                ) : (
-                  <button
-                    key={link.id}
-                    className="document-link"
-                    style={style}
-                    aria-label={
-                      link.contents ? "Read PDF comment" : "Follow PDF link"
-                    }
-                    onClick={() =>
-                      link.contents
-                        ? onNote(link.contents)
-                        : onDestination(link.dest)
-                    }
-                  />
-                );
-              })}
+              links.flatMap((link) =>
+                (link.kind === "link" ? link.regions : [link.box]).map(
+                  (region, index) => {
+                    const key = `${link.id}-${index}`;
+                    const box = transformBox(matrix, region);
+                    const style = {
+                      left: box.x,
+                      top: box.y,
+                      width: box.width,
+                      height: box.height,
+                    };
+                    if (tool === "link")
+                      return link.kind === "link" ? (
+                        <button
+                          key={key}
+                          type="button"
+                          className="document-link edit-link"
+                          title={link.url ?? "PDF link"}
+                          aria-label={
+                            link.url
+                              ? `Edit link to ${link.url}`
+                              : "Edit PDF link"
+                          }
+                          style={style}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={() => onEditLink(index, link)}
+                        />
+                      ) : null;
+                    if (link.kind === "link" && !link.url && !link.dest)
+                      return null;
+                    return link.kind === "link" && link.url ? (
+                      <a
+                        key={key}
+                        className="document-link"
+                        href={link.url}
+                        aria-label="Open external PDF link"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={style}
+                      />
+                    ) : (
+                      <button
+                        key={key}
+                        className="document-link"
+                        style={style}
+                        aria-label={
+                          link.kind === "note"
+                            ? "Read PDF comment"
+                            : "Follow PDF link"
+                        }
+                        onClick={() =>
+                          link.kind === "note"
+                            ? onNote(link.contents)
+                            : onDestination(link.dest)
+                        }
+                      />
+                    );
+                  },
+                ),
+              )}
             <svg
               className="page-overlay"
               width={width}

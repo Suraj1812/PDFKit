@@ -24,7 +24,13 @@ import {
 } from "lucide-react";
 import { zipSync } from "fflate";
 import { engine } from "@/lib/pdf/engine";
-import { objectTransform } from "@/lib/pdf/coordinates";
+import { boundsOfBoxes, objectTransform } from "@/lib/pdf/coordinates";
+import {
+  expandLinkRegions,
+  linksInSelection,
+  readPageAnnotations,
+  type PageLink,
+} from "@/lib/pdf/annotations";
 import { download, sanitizedExport } from "@/lib/pdf/download";
 import {
   canvasBlob,
@@ -44,6 +50,7 @@ import type {
   NativeChange,
   NativeObject,
   OcrWord,
+  PdfLink,
   Point,
 } from "@/lib/pdf/model";
 import { parsePageRanges } from "@/lib/pdf/security";
@@ -137,6 +144,11 @@ export function Workspace() {
     page: number;
     bytes: Uint8Array;
     objects: NativeObject[];
+  }>();
+  const [annotationPage, setAnnotationPage] = useState<{
+    pdf: PDFDocumentProxy;
+    page: number;
+    links?: PageLink[];
   }>();
   const [view, setView] = useState<ViewMode>("continuous");
   const [zoom, setZoom] = useState<ZoomMode>("fitPage");
@@ -247,6 +259,42 @@ export function Workspace() {
   const runs = rows.flatMap((row) => row.runs);
   const group = runs.length > 1;
   const object = runs[0] ?? clicked;
+  const selectionBoxes = object
+    ? group
+      ? rows.map(({ box }) => box)
+      : [object.box]
+    : [];
+  const currentAnnotations =
+    annotationPage?.page === page && annotationPage.pdf === pdf
+      ? annotationPage
+      : undefined;
+  const selectionLinks = currentAnnotations?.links
+    ? linksInSelection(currentAnnotations.links, selectionBoxes)
+    : undefined;
+
+  useEffect(() => {
+    if (!pdf || tool !== "editText") return;
+    let cancelled = false;
+    void pdf
+      .getPage(page + 1)
+      .then(readPageAnnotations)
+      .then((annotations) => {
+        if (!cancelled)
+          setAnnotationPage({
+            pdf,
+            page,
+            links: annotations.filter(
+              (annotation) => annotation.kind === "link",
+            ),
+          });
+      })
+      .catch(() => {
+        if (!cancelled) setAnnotationPage({ pdf, page });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, page, tool]);
 
   const notify = useCallback(
     (text: string, error = false) => setFlash({ text, error, key: Date.now() }),
@@ -622,10 +670,21 @@ export function Workspace() {
   async function apply(operation: PdfCommand, success = "Changes applied.") {
     if (!doc) return;
     await state.commit(doc.id, operation);
-    const storageError = useEditor
+    const updated = useEditor
       .getState()
-      .documents.find(({ id }) => id === doc.id)?.storageError;
-    setSelection(undefined);
+      .documents.find(({ id }) => id === doc.id);
+    const storageError = updated?.storageError;
+    const changesLink =
+      operation.type === "editLink" ||
+      (operation.type === "mark" && operation.mark.kind === "link");
+    setSelection((previous) =>
+      changesLink &&
+      updated &&
+      previous?.bytes === doc.bytes &&
+      previous.page === operation.page
+        ? { ...previous, bytes: updated.bytes }
+        : undefined,
+    );
     if (
       operation.type !== "native" &&
       operation.type !== "mark" &&
@@ -642,6 +701,19 @@ export function Workspace() {
   }
   function native(change: NativeChange) {
     command({ type: "native", pages: [{ page, changes: [change] }] });
+  }
+
+  function openLinkEditor(
+    linkPage: number,
+    { id, box, url }: PdfLink,
+    expandedRegions?: Box[],
+  ) {
+    if (!editable || currentBytes !== rendered?.bytes) return;
+    pickPage(linkPage);
+    setDialog({
+      name: "editLink",
+      link: { page: linkPage, target: { id, box, url }, expandedRegions },
+    });
   }
 
   async function openFiles(files: File[], mode: InputMode) {
@@ -766,6 +838,7 @@ export function Workspace() {
       text: values.text.trim(),
       url: values.url,
       box: placement.box,
+      linkRegions: placement.linkRegions,
       bold: style.bold,
       italic: style.italic,
       font: style.font,
@@ -1547,13 +1620,7 @@ export function Workspace() {
                     active={index === page}
                     tool={tool}
                     objects={index === page ? pageObjects : []}
-                    selected={
-                      index === page && object
-                        ? group
-                          ? rows.map(({ box }) => box)
-                          : [object.box]
-                        : []
-                    }
+                    selected={index === page ? selectionBoxes : []}
                     query={query.trim()}
                     redactions={redactions[currentIds[index]] ?? []}
                     onPage={pickPage}
@@ -1572,15 +1639,7 @@ export function Workspace() {
                         setRight(true);
                       }
                     }}
-                    onEditLink={(linkPage, target) => {
-                      if (editable && currentBytes === rendered?.bytes) {
-                        pickPage(linkPage);
-                        setDialog({
-                          name: "editLink",
-                          link: { page: linkPage, target },
-                        });
-                      }
-                    }}
+                    onEditLink={openLinkEditor}
                     onPlace={place}
                     onDestination={(value) => void goDestination(value)}
                     onNote={(description) =>
@@ -1709,13 +1768,34 @@ export function Workspace() {
                     fontData,
                   });
               }}
+              links={selectionLinks}
+              linkLookupFailed={
+                !!currentAnnotations && !currentAnnotations.links
+              }
+              onEditLink={(link) => {
+                const expandedRegions =
+                  selectionLinks?.length === 1
+                    ? expandLinkRegions(link, selectionBoxes)
+                    : undefined;
+                openLinkEditor(page, link, expandedRegions);
+              }}
               onAddLink={() => {
-                if (editable && object?.kind === "text")
+                if (
+                  editable &&
+                  object?.kind === "text" &&
+                  selectionLinks?.length === 0
+                )
                   setDialog({
                     name: "place",
                     tool: "link",
                     linkSelectedText: true,
-                    placement: { page, box: object.box, points: [] },
+                    placement: {
+                      page,
+                      box: boundsOfBoxes(selectionBoxes),
+                      points: [],
+                      linkRegions:
+                        selectionBoxes.length > 1 ? selectionBoxes : undefined,
+                    },
                   });
               }}
               onDelete={() => {

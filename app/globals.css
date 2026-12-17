@@ -1057,6 +1057,17 @@ body:has(.workspace.dark) :is(.dialog-content, .menu) {
   height: 9px;
   border-radius: 2px;
 }
+.selection-link {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.selection-link a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .status-bar {
   min-height: 40px;
   display: grid;

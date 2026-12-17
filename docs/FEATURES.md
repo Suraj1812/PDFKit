@@ -4,7 +4,7 @@
 | --- | --- |
 | Viewer | Multiple tabs, continuous/single/two-page viewing, full screen, zoom, rotated pages, outlines, text selection and search. Thumbnail drag-and-drop, page navigation, and near-viewport rendering. |
 | Native editing | Edit a supported text run, a row, or several selected rows using their original styling. Independently positioned Type 3 glyphs in a row can adjust to replacement widths. Replace supported image occurrences, or transform and remove supported text, image and vector path objects. Replacement fonts include PDF standard fonts and compatible TrueType uploads. |
-| New content | Text, images, shapes, freehand ink, highlights, whiteout, comments and visual signatures. Add a link to selected text or a drawn area, update its destination, or remove the link annotation. |
+| New content | Text, images, shapes, freehand ink, highlights, whiteout, comments and visual signatures. Use the Inspector to see, add, edit or remove links for selected text and sections. The Link tool also supports drawn areas. |
 | Page organization | Add, insert, duplicate, delete, reorder, reverse, rotate, crop, resize, extract and split. Export a ZIP of individual pages. |
 | OCR | English and Hindi recognition, per-page or all pages, progress, cancellation and editable per-word review. The searchable layer preserves the scan as its background. |
 | Forms | Fill supported AcroForm fields, create text, checkbox, radio, dropdown and list fields, clear values, set required fields, and flatten form widgets on export. |

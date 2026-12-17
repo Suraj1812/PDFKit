@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  Box,
   Command,
   DocumentInfo,
   FormField,
@@ -48,7 +49,7 @@ export type DialogState = {
   placement?: Placement;
   tool?: Tool;
   description?: string;
-  link?: { page: number; target: PdfLink };
+  link?: { page: number; target: PdfLink; expandedRegions?: Box[] };
   linkSelectedText?: boolean;
 };
 export type Output = {
@@ -863,7 +864,7 @@ export function EditorDialog(props: DialogProps) {
       </Modal>
     );
   if (focus === "editLink" && state.link) {
-    const { page, target } = state.link;
+    const { page, target, expandedRegions } = state.link;
     return (
       <Modal title="Edit link" close={close}>
         <DialogForm
@@ -873,11 +874,19 @@ export function EditorDialog(props: DialogProps) {
           onSubmit={(event) => {
             const url = safeLink(read(event, "url").trim());
             if (!url) {
-              props.notify("Enter a valid HTTP, HTTPS or mailto link.");
+              props.notify("Enter a valid HTTP, HTTPS, mailto or tel link.");
               return;
             }
             close();
-            props.command({ type: "editLink", page, link: target, url });
+            props.command({
+              type: "editLink",
+              page,
+              link: target,
+              url,
+              regions: checked(event, "expandLink")
+                ? expandedRegions
+                : undefined,
+            });
           }}
         >
           <label className="field-label">
@@ -890,6 +899,12 @@ export function EditorDialog(props: DialogProps) {
               required
             />
           </label>
+          {expandedRegions && (
+            <label className="checkbox-row">
+              <input type="checkbox" name="expandLink" />
+              Apply link to all selected text
+            </label>
+          )}
           <button
             type="button"
             className="button danger"
@@ -937,7 +952,7 @@ export function EditorDialog(props: DialogProps) {
               url: read(event, "url").trim(),
             };
             if (tool === "link" && !safeLink(values.url)) {
-              props.notify("Enter a valid HTTP, HTTPS or mailto link.");
+              props.notify("Enter a valid HTTP, HTTPS, mailto or tel link.");
               return;
             }
             close();

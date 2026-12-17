@@ -30,6 +30,24 @@ export function boxFromPoints(points: Point[]): Box {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
+export function boundsOfBoxes(boxes: Box[]) {
+  return boxFromPoints(
+    boxes.flatMap(({ x, y, width, height }) => [
+      { x, y },
+      { x: x + width, y: y + height },
+    ]),
+  );
+}
+
+export function containsBox(outer: Box, inner: Box) {
+  return (
+    inner.x >= outer.x - 0.01 &&
+    inner.y >= outer.y - 0.01 &&
+    inner.x + inner.width <= outer.x + outer.width + 0.01 &&
+    inner.y + inner.height <= outer.y + outer.height + 0.01
+  );
+}
+
 export function transformBox(
   matrix: Matrix,
   { x, y, width, height }: Box,

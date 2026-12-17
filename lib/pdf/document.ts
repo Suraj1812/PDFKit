@@ -1,4 +1,5 @@
 import fontkit from "@pdf-lib/fontkit";
+import { boundsOfBoxes } from "./coordinates";
 import {
   PDFArray,
   PDFCheckBox,
@@ -68,11 +69,24 @@ function attachAnnotation(
 
 function linkAction(doc: PDFDocument, value: string) {
   const url = safeLink(value.trim());
-  if (!url) throw new Error("Enter a valid HTTP, HTTPS or mailto link.");
+  if (!url) throw new Error("Enter a valid HTTP, HTTPS, mailto or tel link.");
   const hex = Array.from(new TextEncoder().encode(url), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
   return doc.context.obj({ S: "URI", URI: PDFHexString.of(hex) });
+}
+
+function linkQuadPoints(regions: Box[]) {
+  return regions.flatMap(({ x, y, width, height }) => [
+    x,
+    y + height,
+    x + width,
+    y + height,
+    x,
+    y,
+    x + width,
+    y,
+  ]);
 }
 
 function editLink(
@@ -80,6 +94,7 @@ function editLink(
   page: PDFPage,
   link: PdfLink,
   url?: string,
+  regions?: Box[],
 ) {
   const annots = page.node.Annots();
   const matching =
@@ -120,6 +135,17 @@ function editLink(
     const action = linkAction(doc, url);
     annotation.delete(PDFName.of("Dest"));
     annotation.set(PDFName.of("A"), action);
+    if (regions?.length) {
+      const { x, y, width, height } = boundsOfBoxes(regions);
+      annotation.set(
+        PDFName.of("Rect"),
+        doc.context.obj([x, y, x + width, y + height]),
+      );
+      annotation.set(
+        PDFName.of("QuadPoints"),
+        doc.context.obj(linkQuadPoints(regions)),
+      );
+    }
   }
 }
 
@@ -228,7 +254,14 @@ async function addMark(doc: PDFDocument, page: PDFPage, mark: Mark) {
       attachAnnotation(
         doc,
         page,
-        { Subtype: "Link", Border: [0, 0, 0], A: action },
+        {
+          Subtype: "Link",
+          Border: [0, 0, 0],
+          A: action,
+          ...(mark.linkRegions && {
+            QuadPoints: linkQuadPoints(mark.linkRegions),
+          }),
+        },
         mark.box,
       );
       return;
@@ -473,6 +506,7 @@ export async function applyDocumentCommand(
         availablePage(doc, operation.page),
         operation.link,
         operation.url,
+        operation.regions,
       );
       break;
     case "reorder":

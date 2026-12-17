@@ -45,6 +45,7 @@ export type Mark =
       bold?: boolean;
       italic?: boolean;
       url?: string;
+      linkRegions?: Box[];
     })
   | (MarkBase & {
       kind: "image";
@@ -96,7 +97,13 @@ export const paperSizes = {
 export type Command =
   | { type: "native"; pages: { page: number; changes: NativeChange[] }[] }
   | { type: "mark"; page: number; mark: Mark }
-  | { type: "editLink"; page: number; link: PdfLink; url?: string }
+  | {
+      type: "editLink";
+      page: number;
+      link: PdfLink;
+      url?: string;
+      regions?: Box[];
+    }
   | { type: "reorder"; order: number[] }
   | { type: "delete"; pages: number[] }
   | { type: "duplicate"; page: number }

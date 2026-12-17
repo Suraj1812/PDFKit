@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import fontkit from "@pdf-lib/fontkit";
 import {
   PDFDocument,
+  PDFHexString,
   PDFName,
   PDFRawStream,
   StandardFonts,
@@ -424,6 +425,123 @@ test("adds a link to existing text, opens it, edits its destination, and removes
   await expect(page.locator('[data-page="1"] .textLayer')).toContainText(
     "The Atrium",
   );
+});
+
+test("shows imported links and attaches one link to a selected section from the Inspector", async ({
+  page,
+}) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([350, 420]);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const text = [
+    "Existing heading",
+    "Existing label",
+    "Section title",
+    "Section label",
+  ];
+  text.forEach((line, i) =>
+    sheet.drawText(line, {
+      x: 45,
+      y: [350, 319, 250, 221][i],
+      size: 18,
+      font,
+    }),
+  );
+  const previous = "https://example.com/portfolio";
+  const replacement = "https://example.com/updated-portfolio";
+  const added = "http://127.0.0.1:4173/about/";
+  sheet.node.addAnnot(
+    doc.context.register(
+      doc.context.obj({
+        Type: "Annot",
+        Subtype: "Link",
+        Rect: [45, 316, 170, 338],
+        A: {
+          S: "URI",
+          URI: PDFHexString.of(Buffer.from(previous).toString("hex")),
+        },
+      }),
+    ),
+  );
+  const selectSection = async (top: number, bottom: number) => {
+    const sheet = (await page
+      .locator('[data-page="1"] .pdf-sheet')
+      .boundingBox())!;
+    const start = {
+      x: sheet.x + (sheet.width * 35) / 350,
+      y: sheet.y + (sheet.height * (420 - top)) / 420,
+    };
+    const end = {
+      x: sheet.x + (sheet.width * 200) / 350,
+      y: sheet.y + (sheet.height * (420 - bottom)) / 420,
+    };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  await page.goto("/?open=1");
+  await upload(page, await doc.save());
+  await expect(page.locator(".textLayer")).toContainText("Existing label");
+  const editText = page.getByRole("button", { name: "Edit text", exact: true });
+  await editText.click();
+  await selectSection(370, 310);
+  const selection = page.getByRole("region", { name: "Selection links" });
+  const editor = page.getByRole("textbox", { name: "Replacement text" });
+  await expect(editor).toHaveValue("Existing heading\nExisting label");
+  await expect(selection.getByRole("link")).toHaveAttribute("href", previous);
+  await selection.getByRole("button", { name: "Edit link" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit link" });
+  await expect(edit.getByLabel("Destination URL")).toHaveValue(previous);
+  await edit.getByLabel("Destination URL").fill(replacement);
+  await edit
+    .getByRole("checkbox", { name: "Apply link to all selected text" })
+    .check();
+  await edit.getByRole("button", { name: "Save link" }).click();
+  await expect(selection.getByRole("link")).toHaveAttribute(
+    "href",
+    replacement,
+  );
+
+  await selectSection(271, 210);
+  await expect(editor).toHaveValue("Section title\nSection label");
+  await selection.getByRole("button", { name: "Add link" }).click();
+  const insert = page.getByRole("dialog", { name: "Insert link" });
+  await expect(insert.getByText("Label (optional)")).toHaveCount(0);
+  await insert.getByLabel("Destination URL").fill(added);
+  await insert.getByRole("button", { name: "Add link" }).click();
+  await expect(selection.getByRole("link")).toHaveAttribute("href", added);
+  await expect(editor).toHaveValue("Section title\nSection label");
+
+  const exported = await save(page, "Section links");
+  const result = await PDFDocument.load(exported);
+  expect(result.getPage(0).node.Annots()?.size()).toBe(2);
+  await upload(page, exported, "Section links.pdf");
+  await expect(
+    page.getByRole("button", { name: "Section links.pdf", exact: true }),
+  ).toBeVisible();
+  const hotspots = page
+    .locator('[data-page="1"]')
+    .locator(`a[href="${added}"]`);
+  await expect(hotspots).toHaveCount(2);
+  await expect(
+    page.locator(`[data-page="1"] a[href="${replacement}"]`),
+  ).toHaveCount(2);
+  for (const line of text)
+    await expect(page.locator(".textLayer")).toContainText(line);
+  const [popup] = await Promise.all([
+    page.waitForEvent("popup"),
+    hotspots.last().click(),
+  ]);
+  await popup.waitForURL(added);
+  await popup.close();
+  await editText.click();
+  await selectSection(271, 210);
+  await expect(selection.getByRole("link")).toHaveAttribute("href", added);
+  await expect(
+    selection.getByRole("button", { name: "Edit link" }),
+  ).toHaveCount(1);
 });
 
 test("adds text in a drawn box and keeps it editable after export", async ({

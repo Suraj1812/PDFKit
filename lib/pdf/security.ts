@@ -8,7 +8,7 @@ export function safeLink(value: string): string | undefined {
   try {
     const url = new URL(value);
     if (
-      ["https:", "http:", "mailto:"].includes(url.protocol) &&
+      ["https:", "http:", "mailto:", "tel:"].includes(url.protocol) &&
       !url.username &&
       !url.password
     )
