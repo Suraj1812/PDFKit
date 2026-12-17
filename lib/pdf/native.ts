@@ -147,6 +147,9 @@ export class NativeDocument {
       for (const { change, obj } of targets) {
         if (!obj) throw new Error("The selected object could not be found.");
         if (change.kind === "remove") {
+          if (api.FPDFPageObj_GetType(obj) === 1 && this.isDrawnFont(api.FPDFTextObj_GetFont(obj))) {
+            throw new Error("The text must be removed from its original page stream.");
+          }
           if (!api.FPDFPage_RemoveObject(page, obj)) throw new Error("The original object could not be removed.");
           api.FPDFPageObj_Destroy(obj);
         } else if (change.kind === "transform") {
@@ -178,13 +181,18 @@ export class NativeDocument {
     });
   }
 
+  private isDrawnFont(font: number) {
+    const api = this.api;
+    return api.FPDFFont_GetIsEmbedded(font) === 1
+      && this.memory(4, (ptr) => api.FPDFFont_GetFontData(font, 0, 0, ptr) && !api.pdfium.HEAPU32[ptr / 4]);
+  }
+
   private replaceText(page: number, obj: number, change: Extract<NativeChange, {kind: "replaceText"}>) {
     const api = this.api;
     if (!change.text.trim() || /[\u0000-\u001F\u007F\u2028\u2029]/.test(change.text)) throw new Error("Enter a single line of printable text.");
     if (api.FPDFPageObj_GetType(obj) !== 1) throw new Error("The selected object is not text.");
     const originalFont = api.FPDFTextObj_GetFont(obj);
-    if (!change.font && !change.fontData && api.FPDFFont_GetIsEmbedded(originalFont) === 1
-      && this.memory(4, (ptr) => api.FPDFFont_GetFontData(originalFont, 0, 0, ptr) && !api.pdfium.HEAPU32[ptr / 4])) {
+    if (!change.font && !change.fontData && this.isDrawnFont(originalFont)) {
       // A Type 3 character can have a Unicode mapping and still draw a missing-glyph box.
       throw replacementError(true);
     }

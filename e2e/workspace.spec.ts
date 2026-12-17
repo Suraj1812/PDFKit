@@ -162,6 +162,61 @@ test("edits text drawn by an unnamed Type 3 font in its original page stream", a
     .toMatch(/\/Sibling 26 Tf\s+<32> Tj\s+\/Custom 26 Tf/);
 });
 
+test("edits a whole row and a two-row selection without crowding proportional Type 3 digits", async ({ page }) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([300, 360]);
+  const { context } = doc;
+  const glyph = (advance: number, left: number, width: number) => context.register(context.flateStream(
+    `${advance} 0 ${left} 0 ${left + width} 700 d1 ${left} 0 ${width} 700 re f`,
+  ));
+  const font = context.obj({
+    Type: "Font", Subtype: "Type3", FontBBox: [0, 0, 660, 700], FontMatrix: [.001, 0, 0, .001, 0, 0],
+    FirstChar: 43, LastChar: 53, Widths: [530, 0, 0, 0, 0, 630, 430, 660, 0, 0, 650],
+    Encoding: { Type: "Encoding", Differences: [43, "plus", 48, "zero", "one", "two", 53, "five"] },
+    CharProcs: { plus: glyph(530, 80, 370), zero: glyph(630, 60, 510), one: glyph(430, 80, 270),
+      two: glyph(660, 100, 540), five: glyph(650, 80, 470) },
+  });
+  sheet.node.setFontDictionary(PDFName.of("Digits"), context.register(font));
+  const row = (y: number) => `BT /Digits 28 Tf 1 0 0 1 50 ${y} Tm <31> Tj 12.04 0 Td <35> Tj 18.2 0 Td <2b> Tj ET`;
+  sheet.node.addContentStream(context.register(context.flateStream(`${row(280)}\n${row(230)}`)));
+  await page.goto("/?open=1");
+  await upload(page, await doc.save());
+  await expect(page.locator(".textLayer")).toContainText("15+");
+  await page.getByRole("button", { name: "Edit text", exact: true }).click();
+  const canvas = page.locator('[data-page="1"] canvas');
+  const point = async (x: number, y: number) => {
+    const box = (await canvas.boundingBox())!;
+    return { x: box.x + (x / 300) * box.width, y: box.y + ((360 - y) / 360) * box.height };
+  };
+  const first = await point(55, 290);
+  await page.mouse.dblclick(first.x, first.y);
+  const editor = page.getByRole("textbox", { name: "Replacement text" });
+  await expect(editor).toHaveValue("15+");
+  await editor.fill("20+");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator(".textLayer")).toContainText("20+");
+  const ink = await canvas.evaluate((element: HTMLCanvasElement) => [56, 69.2, 75].map((x) =>
+    element.getContext("2d")!.getImageData(Math.round(x * element.width / 300), Math.round(70 * element.height / 360), 1, 1).data[0]));
+  expect(ink[0]).toBeLessThan(30);
+  expect(ink[1]).toBeGreaterThan(240);
+  expect(ink[2]).toBeLessThan(30);
+
+  const top = await point(47, 302);
+  const bottom = await point(108, 228);
+  await page.mouse.move(top.x, top.y);
+  await page.mouse.down();
+  await page.mouse.move(bottom.x, bottom.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(editor).toHaveValue("20+\n15+");
+  await editor.fill("20+\n2+");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator(".textLayer")).toContainText("2+");
+  await upload(page, await save(page, "Spaced rows"), "Spaced rows.pdf");
+  await expect(page.locator(".textLayer")).toContainText("20+");
+  await expect(page.locator(".textLayer")).toContainText("2+");
+  await expect(page.locator(".textLayer")).not.toContainText("15+");
+});
+
 test("adds a link to existing text, opens it, edits its destination, and removes it after export", async ({ page }) => {
   await sample(page);
   await selectRun(page, "The Atrium");
@@ -199,6 +254,31 @@ test("adds a link to existing text, opens it, edits its destination, and removes
   await edit.getByRole("button", { name: "Remove link", exact: true }).click();
   await expect(page.getByRole("button", { name: `Edit link to ${updated}`, exact: true })).toHaveCount(0);
   await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+});
+
+test("adds text in a drawn box and keeps it editable after export", async ({ page }) => {
+  const doc = await PDFDocument.create();
+  doc.addPage([350, 420]).drawText("Existing text", { x: 40, y: 360 });
+  await page.goto("/?open=1");
+  await upload(page, await doc.save());
+  await expect(page.locator(".textLayer")).toContainText("Existing text");
+  await page.getByLabel("Edit tools").getByRole("button", { name: "Add text", exact: true }).click();
+  const canvas = (await page.locator('[data-page="1"] canvas').boundingBox())!;
+  await page.mouse.move(canvas.x + .14 * canvas.width, canvas.y + .36 * canvas.height);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + .8 * canvas.width, canvas.y + .57 * canvas.height, { steps: 5 });
+  await page.mouse.up();
+  const dialog = page.getByRole("dialog", { name: "Add text", exact: true });
+  await dialog.getByLabel("Text", { exact: true }).fill("New line of text");
+  await dialog.getByRole("button", { name: "Place on page" }).click();
+  await expect(page.locator(".textLayer")).toContainText("New line of text");
+  await upload(page, await save(page, "Added line"), "Added line.pdf");
+  await expect(page.locator(".textLayer")).toContainText("New line of text");
+  await selectRun(page, "New line of text");
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("Edited line of text");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator(".textLayer")).toContainText("Edited line of text");
+  await expect(page.locator(".textLayer")).toContainText("Existing text");
 });
 
 test("organizes rotated and mixed-size pages and preserves page order through export", async ({ page }) => {

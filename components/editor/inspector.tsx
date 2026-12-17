@@ -4,13 +4,14 @@ import { useState } from "react";
 import { ArrowRight, Crop, FileCheck2, FileText, ImagePlus, Link2, MousePointer2, PanelRightClose, RotateCw, ScanText, SquareDashedMousePointer, Trash2, Type, Upload } from "lucide-react";
 import type { DocumentInfo, NativeObject } from "@/lib/pdf/model";
 import { readFont } from "@/lib/pdf/renderer";
+import type { TextRow } from "@/lib/pdf/text-selection";
 import { ActionRow, IconButton } from "./ui";
 import type { Tool } from "./page-surface";
 
 export type Styling = { color: string; opacity: number; size: number; thickness: number; bold: boolean; italic: boolean; font?: Uint8Array; fontName?: string };
 
 export const toolHints: Partial<Record<Tool, string>> = {
-  editText: "Click an existing text run on the current page to edit it.",
+  editText: "Click a text run, double-click a row, or drag over several rows to edit them together.",
   editObject: "Click a top-level image or graphic to view its properties.",
   text: "Click or drag on a page to create a text box.",
   image: "Click or drag on a page to place an image.",
@@ -29,7 +30,7 @@ export const toolHints: Partial<Record<Tool, string>> = {
   field: "Drag a box for a new interactive form field.",
 };
 
-function SelectionEditor({ selected, update, addLink, remove, replaceImage, transform, report }: {
+function SelectionEditor({ selected, update, addLink, remove, replaceImage, transform, report, selectLine }: {
   selected: NativeObject;
   update: (text: string, font?: string, fontData?: Uint8Array) => void;
   addLink: () => void;
@@ -37,6 +38,7 @@ function SelectionEditor({ selected, update, addLink, remove, replaceImage, tran
   replaceImage: () => void;
   transform: (dx: number, dy: number, scale: number, degrees: number) => void;
   report: (text: string) => void;
+  selectLine?: () => void;
 }) {
   const [text, setText] = useState(selected.text ?? "");
   const [font, setFont] = useState("");
@@ -52,6 +54,7 @@ function SelectionEditor({ selected, update, addLink, remove, replaceImage, tran
       <h3>{type}</h3>
       {selected.kind === "text" && <>
         <label className="field-label">Replacement text<textarea aria-label="Replacement text" rows={3} value={text} onChange={(e) => setText(e.target.value)} /></label>
+        {selectLine && <button className="button secondary full" onClick={selectLine}>Select whole line</button>}
         <label className="field-label">Font<select value={font} onChange={(e) => setFont(e.target.value)}>
           <option value="">Original · {selected.font || "Embedded font"}</option>
           <option value="Helvetica">Helvetica</option><option value="Helvetica-Bold">Helvetica Bold</option>
@@ -90,13 +93,25 @@ function SelectionEditor({ selected, update, addLink, remove, replaceImage, tran
   </>;
 }
 
+function TextBlockEditor({ rows, update }: { rows: TextRow[]; update: (text: string) => void }) {
+  const initial = rows.map(({ text }) => text).join("\n");
+  const [text, setText] = useState(initial);
+  return <div className="inspector-section">
+    <h3>{rows.length === 1 ? "Selected line" : "Selected text"}</h3>
+    <label className="field-label">Replacement text<textarea aria-label="Replacement text" rows={Math.min(12, Math.max(4, rows.length + 2))}
+      value={text} onChange={(event) => setText(event.target.value)} /></label>
+    <button className="button primary full" disabled={!text.trim() || text === initial} onClick={() => update(text)}>Apply replacement</button>
+  </div>;
+}
+
 export function Inspector({
-  tool, selected, style, info, page, count, viewOnly, revision, onStyle, close, choose, onQuickAction,
-  onText, onAddLink, onDelete, onReplaceImage, onTransform, report,
+  tool, selected, rows, style, info, page, count, viewOnly, revision, onStyle, close, choose, onQuickAction,
+  onText, onSelectLine, onReplaceRows, onAddLink, onDelete, onReplaceImage, onTransform, report,
 }: {
-  tool: Tool; selected?: NativeObject; style: Styling; info?: DocumentInfo; page: number; count: number; viewOnly: boolean; revision: number;
+  tool: Tool; selected?: NativeObject; rows?: TextRow[]; style: Styling; info?: DocumentInfo; page: number; count: number; viewOnly: boolean; revision: number;
   onStyle: (style: Styling) => void; close: () => void; choose: (tool: Tool) => void; onQuickAction: (key: string) => void;
   onText: (text: string, font?: string, fontData?: Uint8Array) => void; onAddLink: () => void; onDelete: () => void; onReplaceImage: () => void;
+  onSelectLine?: () => void; onReplaceRows: (text: string) => void;
   onTransform: (dx: number, dy: number, scale: number, degrees: number) => void; report: (message: string) => void;
 }) {
   const [panel, setTab] = useState({ tab: "properties", selected });
@@ -125,7 +140,8 @@ export function Inspector({
           <ActionRow icon={<FileText size={16} />} onClick={() => onQuickAction("metadata")} disabled={viewOnly}>Edit metadata</ActionRow>
           <ActionRow icon={<FileCheck2 size={16} />} onClick={() => onQuickAction("recent")}>Local files</ActionRow>
         </div>
-      </> : selected && !viewOnly ? <SelectionEditor key={`${page}-${selected.index}-${revision}`} selected={selected} update={onText} addLink={onAddLink}
+      </> : rows && !viewOnly ? <TextBlockEditor key={`${page}-${revision}-${rows.flatMap(({ runs }) => runs.map(({ index }) => index)).join(",")}`} rows={rows} update={onReplaceRows} />
+        : selected && !viewOnly ? <SelectionEditor key={`${page}-${selected.index}-${revision}`} selected={selected} update={onText} addLink={onAddLink} selectLine={onSelectLine}
         remove={onDelete} replaceImage={onReplaceImage} transform={onTransform} report={report} /> : <>
         <div className="inspector-empty">
           <div className="selection-icon">{hint ? <MousePointer2 size={25} strokeWidth={1.6} /> : <SquareDashedMousePointer size={27} strokeWidth={1.5} />}</div>

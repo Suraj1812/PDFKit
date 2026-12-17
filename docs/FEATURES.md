@@ -3,7 +3,7 @@
 | Area | Available |
 | --- | --- |
 | Viewer | Multiple tabs, continuous/single/two-page viewing, full screen, zoom, rotated pages, outlines, text selection and search. Thumbnail drag-and-drop, page navigation, and near-viewport rendering. |
-| Native editing | Inspect and edit supported top-level text runs using their original font, size, color and placement. Replace supported image occurrences, or transform and remove supported text, image and vector path objects. Replacement fonts include PDF standard fonts and compatible TrueType uploads. |
+| Native editing | Edit a supported text run, a row, or several selected rows using their original styling. Independently positioned Type 3 glyphs in a row can adjust to replacement widths. Replace supported image occurrences, or transform and remove supported text, image and vector path objects. Replacement fonts include PDF standard fonts and compatible TrueType uploads. |
 | New content | Text, images, shapes, freehand ink, highlights, whiteout, comments and visual signatures. Add a link to selected text or a drawn area, update its destination, or remove the link annotation. |
 | Page organization | Add, insert, duplicate, delete, reorder, reverse, rotate, crop, resize, extract and split. Export a ZIP of individual pages. |
 | OCR | English and Hindi recognition, per-page or all pages, progress, cancellation and editable per-word review. The searchable layer preserves the scan as its background. |
@@ -14,7 +14,7 @@
 
 ## Limits
 
-- Native editing targets eligible top-level objects and one existing text run at a time. Embedded subsets can reuse characters available in the original font, including matching Type 3 subsets on the page. A replacement character absent from the PDF needs the full matching font. Nested Form XObjects, glyph outlines, clipping-based text, and paragraph reflow require other workflows. Inspect the edited page for fit before exporting.
+- Native editing targets eligible top-level objects. Double-click a text row or drag across several rows to edit them together. The selection uses the existing line positions. Embedded subsets can reuse characters available in the original font, including matching Type 3 subsets on the page. A replacement character absent from the PDF needs the full matching font. Nested Form XObjects, glyph outlines, clipping-based text, and paragraph reflow require other workflows.
 - PDFKit supports whole-image replacement, moving, scaling and rotation. Fine crop, vector path editing, snapping, object locks, multi-object operations and layering controls are outside the current scope.
 - PDFKit supports password prompts for viewing. Encrypted editing, password creation/removal and certificate-based signing are outside this version. Rewrites can invalidate cryptographic signatures. Electronic signatures are visual marks.
 - XFA is unsupported. Interactive form pages are blocked from operations that would detach their field trees. Forms on annotations are not automatically carried into separated documents unless explicitly flattened. Form widget movement and resizing are outside this version.

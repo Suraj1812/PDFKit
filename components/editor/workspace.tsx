@@ -13,6 +13,7 @@ import { download, sanitizedExport } from "@/lib/pdf/download";
 import { canvasBlob, isPasswordError, normalizeImage, openPdf, pageText, renderPage, searchDocument, verifyPdf, type PDFDocumentProxy } from "@/lib/pdf/renderer";
 import type { Box, Command as PdfCommand, Mark, NativeChange, NativeObject, OcrWord, Point } from "@/lib/pdf/model";
 import { parsePageRanges } from "@/lib/pdf/security";
+import { replaceRows, textRows } from "@/lib/pdf/text-selection";
 import { warmOfflineAssets } from "@/lib/storage/offline";
 import { readActiveCopy, readPreferences, saveActiveCopy, savePreferences } from "@/lib/storage/preferences";
 import { listRecent, readRecent, type Recent } from "@/lib/storage/recent";
@@ -52,7 +53,7 @@ export function Workspace() {
   const [preferencesReady, setPreferencesReady] = useState(false);
   const [pageId, setPageId] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
-  const [selection, setSelection] = useState<{ page: number; point: Point; bytes: Uint8Array }>();
+  const [selection, setSelection] = useState<{ page: number; point: Point; range?: Box | "line"; bytes: Uint8Array }>();
   const [inspectedPage, setInspectedPage] = useState<{ page: number; bytes: Uint8Array; objects: NativeObject[] }>();
   const [view, setView] = useState<ViewMode>("continuous");
   const [zoom, setZoom] = useState<ZoomMode>("fitPage");
@@ -98,8 +99,19 @@ export function Workspace() {
   const currentBytes = doc?.bytes;
   const password = doc?.password;
   const pageObjects = inspectedPage?.page === page && inspectedPage.bytes === rendered?.bytes ? inspectedPage.objects : [];
-  const object = selection?.page === page && selection.bytes === currentBytes && rendered?.bytes === currentBytes
-    ? objectAtPoint(pageObjects, selection.point, tool) : undefined;
+  const activeSelection = selection?.page === page && selection.bytes === currentBytes && rendered?.bytes === currentBytes
+    ? selection : undefined;
+  const clicked = activeSelection && objectAtPoint(pageObjects, activeSelection.point, tool);
+  const range = activeSelection?.range;
+  const wholeLine = clicked?.kind === "text" ? textRows(pageObjects).find((row) => row.runs.includes(clicked)) : undefined;
+  const rows = range === "line" ? wholeLine ? [wholeLine] : [] : range ? textRows(pageObjects.filter(({ box }) => {
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    return x >= range.x && x <= range.x + range.width && y >= range.y && y <= range.y + range.height;
+  })) : [];
+  const runs = rows.flatMap((row) => row.runs);
+  const group = runs.length > 1;
+  const object = runs[0] ?? clicked;
 
   const notify = useCallback((text: string, error = false) => setFlash({ text, error, key: Date.now() }), [setFlash]);
   useEffect(() => {
@@ -698,10 +710,10 @@ export function Workspace() {
         {pdf && doc ? <div className={`page-stack ${view === "spread" ? "page-spread" : ""}`}>
           {visible.filter((index) => index < pdf.numPages).map((index) => <PageSurface key={currentIds[index] ?? index}
             pdf={pdf} index={index} scale={scale} active={index === page} tool={tool} objects={index === page ? pageObjects : []}
-            selected={index === page ? object : undefined} query={query.trim()} redactions={redactions[currentIds[index]] ?? []}
-            onPage={pickPage} onInspect={(selectedPage, point) => {
+            selected={index === page && object ? group ? rows.map(({ box }) => box) : [object.box] : []} query={query.trim()} redactions={redactions[currentIds[index]] ?? []}
+            onPage={pickPage} onInspect={(selectedPage, point, range) => {
               if (editable && currentBytes === rendered?.bytes && currentBytes) {
-                setSelection({ page: selectedPage, point, bytes: currentBytes });
+                setSelection({ page: selectedPage, point, range, bytes: currentBytes });
                 setRight(true);
               }
             }}
@@ -728,8 +740,16 @@ export function Workspace() {
         {dragging && <div className="drop-overlay"><Upload size={26} /> Drop PDFs to open locally</div>}
       </main>
       {right && <div className="inspector-frame"><div className="resize-handle right-handle" onPointerDown={(event) => resizePanel(event, "right")} aria-hidden="true" />
-        <Inspector tool={tool} selected={object} style={style} info={doc?.info} page={page} count={count} viewOnly={viewOnly}
+        <Inspector tool={tool} selected={object} rows={group ? rows : undefined} style={style} info={doc?.info} page={page} count={count} viewOnly={viewOnly}
           revision={doc?.cursor ?? 0} onStyle={setStyle} close={() => setRight(false)} choose={choose} onQuickAction={action}
+          onSelectLine={wholeLine && wholeLine.runs.length > 1 && activeSelection && !group
+            ? () => setSelection({ ...activeSelection, range: "line" }) : undefined}
+          onReplaceRows={(text) => {
+            try {
+              const changes = replaceRows(rows, text);
+              if (changes.length) command({ type: "native", pages: [{ page, changes }] }, "Selected text updated.");
+            } catch (error) { notify(messageOf(error), true); }
+          }}
           onText={(text, font, fontData) => { if (object) native({ kind: "replaceText", index: object.index, text, font, fontData }); }}
           onAddLink={() => {
             if (editable && object?.kind === "text") setDialog({ name: "place", tool: "link", linkSelectedText: true,

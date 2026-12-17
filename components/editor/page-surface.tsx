@@ -56,8 +56,8 @@ export function PageSurface({
   pdf, index, scale, active, tool, objects, selected, query, redactions, onPage, onInspect, onPlace, onDestination, onNote, onEditLink,
 }: {
   pdf: PDFDocumentProxy; index: number; scale: number; active: boolean; tool: Tool; objects: NativeObject[];
-  selected?: NativeObject; query: string; redactions: Box[]; onPage: (i: number) => void;
-  onInspect: (index: number, point: Point) => void; onPlace: (placement: Placement) => void;
+  selected: Box[]; query: string; redactions: Box[]; onPage: (i: number) => void;
+  onInspect: (index: number, point: Point, range?: Box | "line") => void; onPlace: (placement: Placement) => void;
   onDestination: (destination: unknown) => void; onNote: (text: string) => void;
   onEditLink: (page: number, link: PdfLink) => void;
 }) {
@@ -151,8 +151,8 @@ export function PageSurface({
   function down(event: PointerEvent<HTMLDivElement>) {
     if (!matrix || event.button !== 0) return;
     onPage(index);
-    if (inspect) { onInspect(index, transformPoint(inverse(matrix), coords(event))); return; }
-    if (!drawing) return;
+    if (tool === "editObject") { onInspect(index, transformPoint(inverse(matrix), coords(event))); return; }
+    if (!drawing && tool !== "editText") return;
     event.preventDefault();
     const point = coords(event);
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -179,13 +179,20 @@ export function PageSurface({
     const end = coords(event);
     const points = tool === "ink" || tool === "signature" ? [...start.points, end] : [start.points[0], end];
     const box = boxFromPoints(points);
+    const invert = inverse(matrix);
+    if (tool === "editText") {
+      const range = box.width >= 4 || box.height >= 4 ? transformBox(invert, {
+        x: box.x - 2, y: box.y - 6, width: box.width + 4, height: box.height + 12,
+      }) : undefined;
+      onInspect(index, transformPoint(invert, end), range);
+      return;
+    }
     if (box.width < 4 && box.height < 4) {
       if (["image", "text", "note", "link", "field"].includes(tool)) {
         box.width = tool === "note" ? 22 : Math.min(220, size.width * scale - box.x);
         box.height = tool === "note" ? 22 : Math.min(52, size.height * scale - box.y);
       } else return;
     }
-    const invert = inverse(matrix);
     onPlace({ page: index, box: transformBox(invert, box), points: points.map((point) => transformPoint(invert, point)) });
   }
 
@@ -202,6 +209,11 @@ export function PageSurface({
   return <article className="page-item" ref={ref} data-page={index + 1} aria-label={`Page ${index + 1}`} tabIndex={-1}>
     <div className={`pdf-sheet tool-${tool}`} style={{ width, height, "--scale-factor": scale, "--total-scale-factor": scale } as React.CSSProperties}
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => setHover(undefined)}
+      onDoubleClick={(event) => {
+        if (tool !== "editText" || !matrix) return;
+        onPage(index);
+        onInspect(index, transformPoint(inverse(matrix), cssPointer(event.currentTarget, event.clientX, event.clientY)), "line");
+      }}
       onPointerCancel={() => { pointer.current = null; setDraft([]); }}
       onContextMenu={(event) => {
         if (!inspect || !matrix) return;
@@ -224,7 +236,7 @@ export function PageSurface({
         })}
         <svg className="page-overlay" width={width} height={height} aria-hidden="true">
           {active && inspect && hover && overlayBox(hover.box, "object-hover", "hover")}
-          {active && selected && overlayBox(selected.box, "object-selected", "selected")}
+          {active && selected.map((box, i) => overlayBox(box, "object-selected", `selected-${i}`))}
           {redactions.map((box, i) => overlayBox(box, "redaction-box", String(i)))}
           {dragBox && (["ink", "signature", "line", "arrow"].includes(tool)
             ? <polyline className="draw-line" points={draft.map(({x, y}) => `${x},${y}`).join(" ")} />
