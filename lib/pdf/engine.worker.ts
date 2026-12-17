@@ -77,7 +77,10 @@ async function process(request: Request) {
               for (const [page, replacements] of expected) {
                 const objects = new Map(
                   reopened
-                    .objects(page)
+                    .objects(
+                      page,
+                      replacements.some(({ text }) => !text.trim()),
+                    )
                     .map((object) => [object.index, object]),
                 );
                 for (const { index, text, originalFont } of replacements) {

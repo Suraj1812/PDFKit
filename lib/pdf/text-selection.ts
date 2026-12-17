@@ -130,7 +130,7 @@ export function replaceRows(rows: TextRow[], edited: string): NativeChange[] {
       cursor = end;
       if (text === part.chars.join("")) continue;
       changes.push(
-        text.trim()
+        text
           ? { kind: "replaceText", index: part.object.index, text }
           : { kind: "remove", index: part.object.index },
       );

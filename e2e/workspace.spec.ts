@@ -361,6 +361,116 @@ test("edits a whole row and a two-row selection without crowding proportional Ty
   await expect(page.locator(".textLayer")).not.toContainText("15+");
 });
 
+test("replaces an end date across disjoint subsets of the same embedded font", async ({
+  page,
+}) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([420, 360]);
+  const { context } = doc;
+  const descriptor = context.register(
+    context.obj({
+      Type: "FontDescriptor",
+      FontName: "Date-Regular",
+      Flags: 4,
+      FontBBox: [0, 0, 600, 700],
+      Ascent: 700,
+      Descent: -200,
+      CapHeight: 700,
+      ItalicAngle: 0,
+      StemV: 80,
+      FontWeight: 400,
+    }),
+  );
+  const createSubset = (glyphs: [number, string][]) => {
+    const first = glyphs[0][0];
+    const last = glyphs.at(-1)![0];
+    return context.register(
+      context.obj({
+        Type: "Font",
+        Subtype: "Type3",
+        FontDescriptor: descriptor,
+        FontBBox: [0, 0, 600, 700],
+        FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+        FirstChar: first,
+        LastChar: last,
+        Widths: Array.from({ length: last - first + 1 }, (_, i) =>
+          i + first === 32 ? 270 : 600,
+        ),
+        Encoding: {
+          Type: "Encoding",
+          Differences: glyphs.flatMap(([code, name]) => [code, name]),
+        },
+        CharProcs: Object.fromEntries(
+          glyphs.map(([code, name]) => [
+            name,
+            context.register(
+              context.flateStream(
+                code === 32
+                  ? "270 0 0 0 0 0 d1"
+                  : "600 0 75 0 525 700 d1 75 0 450 700 re f",
+              ),
+            ),
+          ]),
+        ),
+      }),
+    );
+  };
+  sheet.node.setFontDictionary(
+    PDFName.of("Letters"),
+    createSubset([..."CDEJNPRSTU"].map((char) => [char.charCodeAt(0), char])),
+  );
+  sheet.node.setFontDictionary(
+    PDFName.of("Numbers"),
+    createSubset([
+      [32, "space"],
+      [45, "hyphen"],
+      [48, "zero"],
+      [50, "two"],
+      [53, "five"],
+      [54, "six"],
+    ]),
+  );
+  const original = "DEC 2025 - PRESENT";
+  const operations = [...original].map((char, i) => {
+    const advance = original[i - 1] === " " ? 5.4 : 12;
+    const font = /[A-Z]/.test(char) ? "Letters" : "Numbers";
+    return `${i ? `${advance} 0 Td ` : ""}/${font} 20 Tf <${char.charCodeAt(0).toString(16)}> Tj`;
+  });
+  sheet.node.addContentStream(
+    context.register(
+      context.flateStream(
+        `0.29 0.29 0.29 rg BT 1 0 0 1 50 260 Tm ${operations.join("\n")} ET`,
+      ),
+    ),
+  );
+  sheet.drawText("Unrelated text", { x: 50, y: 210, size: 14 });
+  await page.goto("/?open=1");
+  await upload(page, await doc.save());
+  await expect(page.locator(".textLayer")).toContainText(original);
+  await page.getByRole("button", { name: "Edit text", exact: true }).click();
+  const canvas = (await page.locator('[data-page="1"] canvas').boundingBox())!;
+  await page.mouse.dblclick(
+    canvas.x + (canvas.width * 55) / 420,
+    canvas.y + (canvas.height * 93) / 360,
+  );
+  const editor = page.getByRole("textbox", { name: "Replacement text" });
+  await expect(editor).toHaveValue(original);
+  const updated = "DEC 2025 - JUN 2026";
+  await editor.fill(updated);
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator(".textLayer")).toContainText(updated);
+  await expect(page.locator(".textLayer")).toContainText("Unrelated text");
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.locator(".textLayer")).toContainText(original);
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(page.locator(".textLayer")).toContainText(updated);
+
+  const exported = await save(page, "Updated date");
+  await upload(page, exported, "Updated date.pdf");
+  await expect(page.locator(".textLayer")).toContainText(updated);
+  await expect(page.locator(".textLayer")).not.toContainText("PRESENT");
+});
+
 test("adds a link to existing text, opens it, edits its destination, and removes it after export", async ({
   page,
 }) => {

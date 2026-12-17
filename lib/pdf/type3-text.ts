@@ -15,7 +15,7 @@ import {
   type PDFPage,
 } from "pdf-lib";
 import { loadDocument } from "./document";
-import type { Command } from "./model";
+import type { Command, NativeChange } from "./model";
 import {
   comparableText,
   NativeDocument,
@@ -266,6 +266,12 @@ function matchingSubsets(original: PDFDict, candidate: PDFDict) {
       String(candidate.get(asName("Resources")))
   )
     return false;
+  const descriptor = original.get(asName("FontDescriptor"));
+  if (
+    descriptor instanceof PDFRef &&
+    descriptor === candidate.get(asName("FontDescriptor"))
+  )
+    return true;
   const source = new Map(
     Array.from(glyphPrograms(original).values(), ({ name, program }) => [
       name,
@@ -395,12 +401,12 @@ export async function replaceType3Text(
     const maps = new Map<PDFDict, Map<string, number>>();
     for (const [font, probe] of probes) {
       const glyphs = new Map<string, number>();
-      for (const { matrix, text } of tagged.objects(probe.page)) {
+      for (const { matrix, text } of tagged.objects(probe.page, true)) {
         const col = (matrix[4] - 40) / 80;
         const row = (matrix[5] - 40) / 80;
         const code = row * 16 + col;
         if (text && probe.codes.has(code))
-          glyphs.set(comparableText(text), code);
+          glyphs.set(comparableText(text) || text[0], code);
       }
       maps.set(font, glyphs);
     }
@@ -552,19 +558,18 @@ export async function replaceType3Text(
     for (const { page, changes } of command.pages) {
       const before = objectsByPage.get(page)!;
       const after = verified.objects(page);
+      const removed = (change: NativeChange) =>
+        change.kind === "remove" ||
+        (change.kind === "replaceText" && !change.text.trim());
       const replacements = new Map(
         changes.map((change) => [change.index, change]),
       );
-      if (
-        before.length -
-          changes.filter((change) => change.kind === "remove").length !==
-        after.length
-      )
+      if (before.length - changes.filter(removed).length !== after.length)
         return;
       let position = 0;
       for (const object of before) {
         const change = replacements.get(object.index);
-        if (change?.kind === "remove") continue;
+        if (change && removed(change)) continue;
         const next = after[position++];
         if (!next) return;
         const offset = offsetsByPage.get(page)?.get(object.index) ?? 0;

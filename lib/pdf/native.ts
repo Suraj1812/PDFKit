@@ -111,6 +111,7 @@ export class NativeDocument {
     obj: number,
     textPage: number,
     index: number,
+    includeWhitespace: boolean,
   ): NativeObject | undefined {
     const api = this.api;
     const type = api.FPDFPageObj_GetType(obj);
@@ -126,7 +127,8 @@ export class NativeDocument {
       const matrix = Array.from(floats().subarray(4, 10)) as Matrix;
       if (![x, y, right, top, ...matrix].every(Number.isFinite)) return;
       const box = { x, y, width: right - x, height: top - y };
-      if (box.width <= 0 || box.height <= 0) return;
+      const emptyBounds = box.width <= 0 || box.height <= 0;
+      if (emptyBounds && (type !== 1 || !includeWhitespace)) return;
       if (type !== 1)
         return { index, kind: type === 3 ? "image" : "path", box, matrix };
       if (api.FPDFTextObj_GetTextRenderMode(obj) >= 3) return;
@@ -141,7 +143,12 @@ export class NativeDocument {
           ),
         utf16,
       );
-      if (!text.trim() || text.includes("\uFFFD")) return;
+      if (
+        !text ||
+        text.includes("\uFFFD") ||
+        (text.trim() ? emptyBounds : !includeWhitespace)
+      )
+        return;
       const font = api.FPDFTextObj_GetFont(obj);
       const length = font ? api.FPDFFont_GetBaseFontName(font, 0, 0) : 0;
       const fontName = this.string(
@@ -174,7 +181,7 @@ export class NativeDocument {
     });
   }
 
-  objects(index: number): NativeObject[] {
+  objects(index: number, includeWhitespace = false): NativeObject[] {
     return this.page(index, (page) => {
       const api = this.api;
       const textPage = api.FPDFText_LoadPage(page);
@@ -186,6 +193,7 @@ export class NativeDocument {
             api.FPDFPage_GetObject(page, i),
             textPage,
             i,
+            includeWhitespace,
           );
           if (item) objects.push(item);
         }
@@ -299,10 +307,7 @@ export class NativeDocument {
     change: Extract<NativeChange, { kind: "replaceText" }>,
   ) {
     const api = this.api;
-    if (
-      !change.text.trim() ||
-      /[\u0000-\u001F\u007F\u2028\u2029]/.test(change.text)
-    )
+    if (!change.text || /[\u0000-\u001F\u007F\u2028\u2029]/.test(change.text))
       throw new Error("Enter a single line of printable text.");
     if (api.FPDFPageObj_GetType(obj) !== 1)
       throw new Error("The selected object is not text.");
