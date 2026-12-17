@@ -323,7 +323,7 @@ export function Workspace() {
     if (!doc) return;
     await state.commit(doc.id, operation);
     setSelection(undefined);
-    if (operation.type !== "native" && operation.type !== "mark" && operation.type !== "formValues") setRedactions({});
+    if (operation.type !== "native" && operation.type !== "mark" && operation.type !== "editLink" && operation.type !== "formValues") setRedactions({});
     if (success) notify(success);
   }
   function command(operation: PdfCommand, success?: string) {
@@ -381,7 +381,7 @@ export function Workspace() {
     if (!["text", "link", "note"].includes(kind)) return;
     const mark = { kind: kind as "text" | "link" | "note", color: style.color, opacity: style.opacity, size: style.size,
       text: values.text.trim(), url: values.url, box: placement.box, bold: style.bold, italic: style.italic, font: style.font };
-    command({ type: "mark", page: placement.page, mark }, kind === "note" ? "Comment added." : "Page updated.");
+    command({ type: "mark", page: placement.page, mark }, kind === "note" ? "Comment added." : kind === "link" ? "Link added." : "Page updated.");
   }
 
   function place(placement: Placement) {
@@ -683,6 +683,12 @@ export function Workspace() {
                 setRight(true);
               }
             }}
+            onEditLink={(linkPage, target) => {
+              if (editable && currentBytes === rendered?.bytes) {
+                pickPage(linkPage);
+                setDialog({ name: "editLink", link: { page: linkPage, target } });
+              }
+            }}
             onPlace={place} onDestination={(value) => void goDestination(value)} onNote={(description) => setDialog({
               name: "place", tool: "note", description, placement: { page, box: { x: 0, y: 0, width: 0, height: 0 }, points: [] },
             })} />)}
@@ -703,6 +709,10 @@ export function Workspace() {
         <Inspector tool={tool} selected={object} style={style} info={doc?.info} page={page} count={count} viewOnly={viewOnly}
           revision={doc?.cursor ?? 0} onStyle={setStyle} close={() => setRight(false)} choose={choose} onQuickAction={action}
           onText={(text, font, fontData) => { if (object) native({ kind: "replaceText", index: object.index, text, font, fontData }); }}
+          onAddLink={() => {
+            if (editable && object?.kind === "text") setDialog({ name: "place", tool: "link", linkSelectedText: true,
+              placement: { page, box: object.box, points: [] } });
+          }}
           onDelete={() => { if (object) native({ kind: "remove", index: object.index }); }} onReplaceImage={() => launch("replaceImage")}
           onTransform={(x, y, ratio, angle) => { if (object) native({ kind: "transform", index: object.index,
             matrix: objectTransform(object.matrix, { x: object.box.x + object.box.width / 2, y: object.box.y + object.box.height / 2 }, { x, y }, ratio, angle) }); }}

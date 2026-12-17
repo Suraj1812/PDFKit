@@ -38,31 +38,33 @@ async function process(request: Request) {
         if (command.type === "native") {
           const api = await nativeEngine();
           const original = bytes;
-          const doc = NativeDocument.open(api, bytes);
-          const expected = new Map<number, TextReplacement[]>();
           try {
-            for (const { page, changes } of command.pages) {
-              const replacements = doc.edit(page, changes);
-              if (replacements.length) expected.set(page, replacements);
-            }
-            bytes = doc.save();
-          } finally { doc.close(); }
-
-          if (!expected.size) continue;
-          const reopened = NativeDocument.open(api, bytes);
-          try {
-            for (const [page, replacements] of expected) {
-              const objects = new Map(reopened.objects(page).map((object) => [object.index, object]));
-              for (const { index, text, originalFont } of replacements) {
-                const actual = objects.get(index)?.text;
-                if (!actual || comparableText(actual) !== comparableText(text)) throw replacementError(originalFont);
+            const doc = NativeDocument.open(api, bytes);
+            const expected = new Map<number, TextReplacement[]>();
+            try {
+              for (const { page, changes } of command.pages) {
+                const replacements = doc.edit(page, changes);
+                if (replacements.length) expected.set(page, replacements);
               }
-            }
+              bytes = doc.save();
+            } finally { doc.close(); }
+            if (!expected.size) continue;
+            const reopened = NativeDocument.open(api, bytes);
+            try {
+              for (const [page, replacements] of expected) {
+                const objects = new Map(reopened.objects(page).map((object) => [object.index, object]));
+                for (const { index, text, originalFont } of replacements) {
+                  const actual = objects.get(index)?.text;
+                  if (!actual || comparableText(actual) !== comparableText(text)) throw replacementError(originalFont);
+                }
+              }
+            } finally { reopened.close(); }
           } catch (error) {
+            if (error instanceof WebAssembly.RuntimeError) throw error;
             const result = await replaceType3Text(api, original, command).catch(() => undefined);
             if (!result) throw error;
             bytes = result;
-          } finally { reopened.close(); }
+          }
         } else {
           bytes = await applyDocumentCommand(bytes, command);
         }

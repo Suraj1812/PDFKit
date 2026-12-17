@@ -7,16 +7,18 @@ import type { Command } from "./model";
 import { comparableText, NativeDocument, textTargetMark, type createNativeEngine } from "./native";
 
 type Token = { start: number; end: number; value: PDFObject };
-type TextOperator = { start: number; end: number; operand: Token; font: PDFDict };
+type Font = { name: PDFName; dict: PDFDict };
+type FontUse = Font & { size: PDFNumber };
+type TextOperator = { start: number; end: number; operand: Token; font: FontUse };
 type Change = { start: number; end: number; bytes: Uint8Array };
 type ContentStream = { ref: PDFRef; start: number; end: number; bytes: Uint8Array };
-type EditablePage = { page: PDFPage; contents: Uint8Array; streams: ContentStream[]; operators: TextOperator[] };
+type EditablePage = { page: PDFPage; contents: Uint8Array; streams: ContentStream[]; operators: TextOperator[]; fonts: Font[] };
 const asName = PDFName.of;
 const ascii = new TextEncoder();
 const hex = (value: number) => value.toString(16).padStart(2, "0");
 
 function editBytes(bytes: Uint8Array, changes: Change[]) {
-  const sorted = changes.sort((a, b) => a.start - b.start);
+  const sorted = changes.sort((a, b) => a.start - b.start || a.end - b.end);
   const output = new Uint8Array(bytes.length + sorted.reduce((size, edit) => size + edit.bytes.length - edit.end + edit.start, 0));
   let source = 0;
   let dest = 0;
@@ -39,9 +41,9 @@ class ContentParser extends PDFObjectParser {
 
   textOperators(fonts: PDFDict) {
     const result: TextOperator[] = [];
-    const stack: (PDFDict | undefined)[] = [];
+    const stack: (FontUse | undefined)[] = [];
     let operands: Token[] = [];
-    let font: PDFDict | undefined;
+    let font: FontUse | undefined;
     while (true) {
       this.skipWhitespaceAndComments();
       if (this.bytes.done()) return result;
@@ -61,9 +63,11 @@ class ContentParser extends PDFObjectParser {
       if (operator === "Q") font = stack.pop();
       if (operator === "Tf") {
         const name = operands[0]?.value;
-        font = name instanceof PDFName ? fonts.lookupMaybe(name, PDFDict) : undefined;
+        const size = operands[1]?.value;
+        const dict = name instanceof PDFName ? fonts.lookupMaybe(name, PDFDict) : undefined;
+        font = name instanceof PDFName && size instanceof PDFNumber && dict ? { name, size, dict } : undefined;
       }
-      if (font?.get(asName("Subtype")) === asName("Type3") && ["Tj", "TJ", "'", '"'].includes(operator)) {
+      if (font?.dict.get(asName("Subtype")) === asName("Type3") && ["Tj", "TJ", "'", '"'].includes(operator)) {
         const operand = operands.at(-1);
         const value = operand?.value;
         const strings = value instanceof PDFArray ? value.asArray().filter((part) => part instanceof PDFString || part instanceof PDFHexString) : [value];
@@ -85,7 +89,12 @@ function contentReferences(page: PDFPage) {
 
 function readPage(page: PDFPage): EditablePage | undefined {
   const fonts = page.node.Resources()?.lookupMaybe(asName("Font"), PDFDict);
-  if (!fonts?.entries().some(([key]) => fonts.lookupMaybe(key, PDFDict)?.get(asName("Subtype")) === asName("Type3"))) return;
+  if (!fonts) return;
+  const type3 = fonts.keys().flatMap((name) => {
+    const dict = fonts.lookupMaybe(name, PDFDict);
+    return dict?.get(asName("Subtype")) === asName("Type3") ? [{ name, dict }] : [];
+  });
+  if (!type3.length) return;
   const refs = contentReferences(page);
   if (!refs.every((ref) => ref instanceof PDFRef)) return;
   let offset = 0;
@@ -103,7 +112,7 @@ function readPage(page: PDFPage): EditablePage | undefined {
     contents[stream.end] = 10;
   }
   const operators = new ContentParser(contents, page.doc.context).textOperators(fonts);
-  if (operators?.length) return { page, contents, streams, operators };
+  if (operators?.length) return { page, contents, streams, operators, fonts: type3 };
 }
 
 function writePage(page: PDFPage, bytes: Uint8Array) {
@@ -111,10 +120,47 @@ function writePage(page: PDFPage, bytes: Uint8Array) {
   page.node.set(asName("Contents"), context.register(context.flateStream(bytes)));
 }
 
-function probeFont(page: PDFPage, font: PDFDict) {
+function glyphPrograms(font: PDFDict) {
+  const encoding = font.lookup(asName("Encoding"));
+  const differences = encoding instanceof PDFDict ? encoding.lookupMaybe(asName("Differences"), PDFArray) : undefined;
+  const programs = font.lookupMaybe(asName("CharProcs"), PDFDict);
+  const glyphs = new Map<number, { name: PDFName; program: PDFRawStream }>();
+  let code = 0;
+  for (const entry of differences?.asArray() ?? []) {
+    if (entry instanceof PDFNumber) {
+      code = entry.asNumber();
+    } else if (entry instanceof PDFName) {
+      const program = programs?.lookup(entry);
+      if (program instanceof PDFRawStream && code >= 0 && code <= 255 && entry !== asName(".notdef") && entry !== asName("g0")) {
+        glyphs.set(code, { name: entry, program });
+      }
+      code++;
+    }
+  }
+  return glyphs;
+}
+
+function matchingSubsets(original: PDFDict, candidate: PDFDict) {
+  if (original === candidate) return true;
+  if (String(original.get(asName("FontMatrix"))) !== String(candidate.get(asName("FontMatrix")))
+    || String(original.get(asName("Resources"))) !== String(candidate.get(asName("Resources")))) return false;
+  const source = new Map(Array.from(glyphPrograms(original).values(), ({ name, program }) => [name, program]));
+  let common = 0;
+  for (const { name, program } of glyphPrograms(candidate).values()) {
+    const previous = source.get(name);
+    if (!previous) continue;
+    const a = decodePDFRawStream(previous).decode();
+    const b = decodePDFRawStream(program).decode();
+    if (a.length !== b.length || a.some((byte, i) => byte !== b[i])) return false;
+    if (a.length > 32) common++;
+  }
+  return common >= 2;
+}
+
+function probeFont(page: PDFPage, font: PDFDict, codes: number[]) {
   page.node.set(asName("Resources"), page.doc.context.obj({ Font: { Probe: font } }));
   // Place the glyphs far enough apart to read their mappings independently.
-  const samples = Array.from({ length: 256 }, (_, i) =>
+  const samples = codes.map((i) =>
     `BT /Probe 12 Tf 1 0 0 1 ${40 + 80 * (i % 16)} ${40 + 80 * Math.floor(i / 16)} Tm <${hex(i)}> Tj ET`);
   writePage(page, ascii.encode(samples.join("\n")));
 }
@@ -143,18 +189,19 @@ export async function replaceType3Text(api: Awaited<ReturnType<typeof createNati
   const doc = await loadDocument(bytes);
   const pages = command.pages.map(({ page }) => readPage(doc.getPage(page)));
   if (!pages.every((page) => page !== undefined)) return;
-  const probes = new Map<PDFDict, number>();
-  for (const { page, contents, operators } of pages) {
-    const markers = operators.flatMap(({ start, end, font }, id) => {
-      if (!probes.has(font)) {
-        probes.set(font, doc.getPageCount());
-        probeFont(doc.addPage([1320, 1320]), font);
-      }
-      return [
+  const probes = new Map<PDFDict, { page: number; codes: Set<number> }>();
+  for (const { page, contents, operators, fonts } of pages) {
+    for (const { dict } of fonts) {
+      if (probes.has(dict)) continue;
+      const codes = new Set(glyphPrograms(dict).keys());
+      if (!codes.size) continue;
+      probes.set(dict, { page: doc.getPageCount(), codes });
+      probeFont(doc.addPage([1320, 1320]), dict, [...codes]);
+    }
+    const markers = operators.flatMap(({ start, end }, id) => [
         { start, end: start, bytes: ascii.encode(` /PDFKit << /${textTargetMark} ${id} >> BDC `) },
         { start: end, end, bytes: ascii.encode(" EMC ") },
-      ];
-    });
+    ]);
     writePage(page, editBytes(contents, markers));
   }
   const tagged = NativeDocument.open(api, await doc.save({ updateFieldAppearances: false }));
@@ -163,13 +210,11 @@ export async function replaceType3Text(api: Awaited<ReturnType<typeof createNati
     const maps = new Map<PDFDict, Map<string, number>>();
     for (const [font, probe] of probes) {
       const glyphs = new Map<string, number>();
-      const first = font.lookupMaybe(asName("FirstChar"), PDFNumber)?.asNumber() ?? 0;
-      const last = font.lookupMaybe(asName("LastChar"), PDFNumber)?.asNumber() ?? 255;
-      for (const { matrix, text } of tagged.objects(probe)) {
+      for (const { matrix, text } of tagged.objects(probe.page)) {
         const col = (matrix[4] - 40) / 80;
         const row = (matrix[5] - 40) / 80;
         const code = row * 16 + col;
-        if (text && code >= first && code <= last) glyphs.set(comparableText(text), code);
+        if (text && probe.codes.has(code)) glyphs.set(comparableText(text), code);
       }
       maps.set(font, glyphs);
     }
@@ -181,9 +226,14 @@ export async function replaceType3Text(api: Awaited<ReturnType<typeof createNati
         const target = targets[j];
         const found = target === undefined ? undefined : source.operators[target];
         if (change.kind !== "replaceText" || !found) return;
-        const mapping = maps.get(found.font);
-        const mapped = [...change.text].map((char) => mapping?.get(char));
-        if (!mapped.every((code) => code !== undefined)) return;
+        const candidates = [found.font, ...source.fonts.filter(({ dict }) => dict !== found.font.dict)];
+        const replacementFont = candidates.find(({ dict }) => {
+          const mapping = maps.get(dict);
+          return [...change.text].every((char) => mapping?.has(char)) && matchingSubsets(found.font.dict, dict);
+        });
+        if (!replacementFont) return;
+        const mapping = maps.get(replacementFont.dict)!;
+        const mapped = [...change.text].map((char) => mapping.get(char)!);
         const { start, end, value } = found.operand;
         if (!source.streams.some((stream) => start >= stream.start && end <= stream.end)) return;
         const replacement = PDFHexString.of(mapped.map(hex).join(""));
@@ -195,6 +245,14 @@ export async function replaceType3Text(api: Awaited<ReturnType<typeof createNati
           operand = array;
         }
         edits.push({ start, end, bytes: ascii.encode(operand.toString()) });
+        if (replacementFont.dict !== found.font.dict) {
+          if (!source.streams.some((stream) => found.start >= stream.start && found.end <= stream.end)) return;
+          const { start, end, font } = found;
+          edits.push(
+            { start, end: start, bytes: ascii.encode(` ${replacementFont.name} ${font.size} Tf `) },
+            { start: end, end, bytes: ascii.encode(` ${font.name} ${font.size} Tf `) },
+          );
+        }
       }
       editsByPage.set(page, edits);
     }

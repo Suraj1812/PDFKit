@@ -2,16 +2,20 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ArrowDownToLine, FileText, FolderOpen, Layers3, Search, Trash2 } from "lucide-react";
-import type { Command, DocumentInfo, FormField, OcrWord } from "@/lib/pdf/model";
+import type { Command, DocumentInfo, FormField, OcrWord, PdfLink } from "@/lib/pdf/model";
 import { paperSizes } from "@/lib/pdf/model";
+import { safeLink } from "@/lib/pdf/security";
 import type { Recent } from "@/lib/storage/recent";
 import type { EditorDocument } from "@/stores/editor";
 import type { Placement, Tool } from "./page-surface";
 import { ActionRow, IconButton, Modal } from "./ui";
 
 export type DialogName = "new" | "addPage" | "export" | "organize" | "tools" | "forms" | "metadata" | "ocr" | "ocrReview"
-  | "recent" | "palette" | "password" | "place" | "resize" | "findReplace" | "decorate" | "redactExport" | "help";
-export type DialogState = { name: DialogName; placement?: Placement; tool?: Tool; description?: string };
+  | "recent" | "palette" | "password" | "place" | "editLink" | "resize" | "findReplace" | "decorate" | "redactExport" | "help";
+export type DialogState = {
+  name: DialogName; placement?: Placement; tool?: Tool; description?: string;
+  link?: { page: number; target: PdfLink }; linkSelectedText?: boolean;
+};
 export type Output = { format: string; name: string; range: string; quality: number; flatten: boolean };
 export type Action = { label: string; run: () => void; icon?: ReactNode; terms?: string; disabled?: boolean };
 
@@ -232,18 +236,36 @@ export function EditorDialog(props: DialogProps) {
       <p className="notice">OCR keeps the original scanned image and adds searchable text. Changing a scan’s visible lettering requires editing the image.</p>
     </DialogForm>
   </Modal>;
+  if (focus === "editLink" && state.link) {
+    const { page, target } = state.link;
+    return <Modal title="Edit link" close={close}>
+      <DialogForm close={close} confirm="Save link" busy={busy} onSubmit={(event) => {
+        const url = safeLink(read(event, "url").trim());
+        if (!url) { props.notify("Enter a valid HTTP, HTTPS or mailto link."); return; }
+        close();
+        props.command({ type: "editLink", page, link: target, url });
+      }}>
+        <label className="field-label">Destination URL<input name="url" defaultValue={target.url} placeholder="https://example.com" autoFocus required /></label>
+        <button type="button" className="button danger" disabled={busy} onClick={() => {
+          close();
+          props.command({ type: "editLink", page, link: target });
+        }}><Trash2 size={15} /> Remove link</button>
+      </DialogForm>
+    </Modal>;
+  }
   if (focus === "place" && state.placement && state.tool) {
     const placement = state.placement;
     const tool = state.tool;
     if (tool === "field") return <FieldDialog props={props} placement={placement} />;
     if (tool === "note" && state.description) return <Modal title="PDF comment" close={close}><p className="dialog-body">{state.description}</p></Modal>;
     return <Modal title={tool === "note" ? "Add comment" : tool === "link" ? "Insert link" : "Add text"} close={close}>
-      <DialogForm close={close} confirm="Place on page" busy={busy} onSubmit={(event) => {
-        const values = { text: read(event, "text"), url: read(event, "url") };
+      <DialogForm close={close} confirm={tool === "link" ? "Add link" : "Place on page"} busy={busy} onSubmit={(event) => {
+        const values = { text: read(event, "text"), url: read(event, "url").trim() };
+        if (tool === "link" && !safeLink(values.url)) { props.notify("Enter a valid HTTP, HTTPS or mailto link."); return; }
         close(); props.place(tool, placement, values);
       }}>
-        <label className="field-label">{tool === "link" ? "Label (optional)" : "Text"}<textarea name="text" rows={4} autoFocus required={tool !== "link"} /></label>
-        {tool === "link" && <label className="field-label">Destination URL<input name="url" placeholder="https://example.com" required /></label>}
+        {tool === "link" && <label className="field-label">Destination URL<input name="url" placeholder="https://example.com" autoFocus required /></label>}
+        {!state.linkSelectedText && <label className="field-label">{tool === "link" ? "Label (optional)" : "Text"}<textarea name="text" rows={4} autoFocus={tool !== "link"} required={tool !== "link"} /></label>}
       </DialogForm>
     </Modal>;
   }

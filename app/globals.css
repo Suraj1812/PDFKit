@@ -171,6 +171,8 @@ svg { flex-shrink: 0; }
 .textLayer.inert-layer, .tool-hand .textLayer { pointer-events: none; user-select: none; }
 .document-link { box-sizing: border-box; position: absolute; z-index: 2; background: #77a7fc12; border: 0; cursor: pointer; }
 .document-link:hover { background: #7a6df32e; }
+.document-link.edit-link { border: 1px dashed #684cf5; background: #745bf617; }
+.document-link.edit-link:is(:hover, :focus-visible) { background: #745bf638; }
 .inspector-tabs { display: flex; margin: 10px 13px 0; padding: 3px; gap: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); }
 .inspector-tabs button { flex: 1; height: 28px; border: 0; border-radius: 5px; color: var(--muted); font-size: 11px; font-weight: 640; background: transparent; }
 .inspector-tabs button[aria-selected="true"] { color: var(--accent); background: var(--bg); box-shadow: 0 1px 3px #2b244315; }

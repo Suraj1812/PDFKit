@@ -1,6 +1,7 @@
 export type Point = { x: number; y: number };
 export type Box = { x: number; y: number; width: number; height: number };
 export type Matrix = [number, number, number, number, number, number];
+export type PdfLink = { id: string; box: Box; url?: string };
 
 export type NativeObject = {
   index: number;
@@ -56,6 +57,7 @@ export const paperSizes = {
 export type Command =
   | { type: "native"; pages: { page: number; changes: NativeChange[] }[] }
   | { type: "mark"; page: number; mark: Mark }
+  | { type: "editLink"; page: number; link: PdfLink; url?: string }
   | { type: "reorder"; order: number[] }
   | { type: "delete"; pages: number[] }
   | { type: "duplicate"; page: number }

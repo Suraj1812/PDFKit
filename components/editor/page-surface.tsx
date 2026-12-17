@@ -3,14 +3,14 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import type { PageViewport } from "pdfjs-dist";
 import { boxFromPoints, cssPointer, inverse, transformBox, transformPoint } from "@/lib/pdf/coordinates";
-import type { Box, Matrix, NativeObject, Point } from "@/lib/pdf/model";
+import type { Box, Matrix, NativeObject, PdfLink, Point } from "@/lib/pdf/model";
 import { canvasScale, loadRenderer, type PDFDocumentProxy } from "@/lib/pdf/renderer";
 import { safeLink } from "@/lib/pdf/security";
 
 export type Tool = "select" | "hand" | "editText" | "editObject" | "text" | "image" | "rectangle" | "ellipse"
   | "line" | "arrow" | "highlight" | "ink" | "note" | "link" | "whiteout" | "crop" | "signature" | "redact" | "field";
 export type Placement = { page: number; box: Box; points: Point[] };
-type PageLink = { id: string; box: Box; url?: string; dest?: unknown; contents?: string };
+type PageAnnotation = PdfLink & { dest?: unknown; contents?: string; isLink?: boolean };
 
 export function objectAtPoint(objects: NativeObject[], point: Point, tool: Tool) {
   return objects
@@ -53,12 +53,13 @@ function highlightText(container: HTMLDivElement, query: string) {
 }
 
 export function PageSurface({
-  pdf, index, scale, active, tool, objects, selected, query, redactions, onPage, onInspect, onPlace, onDestination, onNote,
+  pdf, index, scale, active, tool, objects, selected, query, redactions, onPage, onInspect, onPlace, onDestination, onNote, onEditLink,
 }: {
   pdf: PDFDocumentProxy; index: number; scale: number; active: boolean; tool: Tool; objects: NativeObject[];
   selected?: NativeObject; query: string; redactions: Box[]; onPage: (i: number) => void;
   onInspect: (index: number, point: Point) => void; onPlace: (placement: Placement) => void;
   onDestination: (destination: unknown) => void; onNote: (text: string) => void;
+  onEditLink: (page: number, link: PdfLink) => void;
 }) {
   const { ref, near } = useNearPage<HTMLElement>();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -67,7 +68,7 @@ export function PageSurface({
   const [draft, setDraft] = useState<Point[]>([]);
   const [size, setSize] = useState({ width: 612, height: 792 });
   const [viewport, setViewport] = useState<PageViewport>();
-  const [links, setLinks] = useState<PageLink[]>([]);
+  const [links, setLinks] = useState<PageAnnotation[]>([]);
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [imageOnly, setImageOnly] = useState(false);
@@ -108,12 +109,17 @@ export function PageSurface({
         ]);
         if (cancelled) return;
         setImageOnly(!textContent.items.some((item) => "str" in item && item.str.trim()));
-        setLinks(annotations.flatMap((item): PageLink[] => {
+        setLinks(annotations.flatMap((item): PageAnnotation[] => {
           const [left, bottom, right, top] = item.rect ?? [];
           if (![left, bottom, right, top].every(Number.isFinite)) return [];
           const box = { x: left, y: bottom, width: right - left, height: top - bottom };
-          const url = item.url && safeLink(item.url);
-          if (item.subtype === "Link" && (url || item.dest)) return [{ id: item.id, box, url, dest: item.dest }];
+          if (item.subtype === "Link") {
+            const rawUrl: unknown = item.unsafeUrl;
+            const legacy = typeof rawUrl === "string" && rawUrl.startsWith("\xfe\xff")
+              ? new TextDecoder("utf-16be").decode(Uint8Array.from(rawUrl, (char) => char.charCodeAt(0))) : undefined;
+            const url = safeLink(item.url ?? legacy ?? "");
+            return [{ id: item.id, box, url, dest: item.dest, isLink: true }];
+          }
           if (item.subtype === "Text" && item.contentsObj?.str) return [{ id: item.id, box, contents: item.contentsObj.str }];
           return [];
         }));
@@ -206,9 +212,13 @@ export function PageSurface({
       {near && <>
         <canvas ref={canvasRef} aria-hidden="true" />
         <div className={`textLayer ${inspect || drawing ? "inert-layer" : ""}`} ref={textRef} />
-        {tool === "select" && matrix && links.map((link) => {
+        {(tool === "select" || tool === "link") && matrix && links.map((link) => {
           const box = transformBox(matrix, link.box);
           const style = { left: box.x, top: box.y, width: box.width, height: box.height };
+          if (tool === "link") return link.isLink ? <button key={link.id} type="button" className="document-link edit-link"
+            title={link.url ?? "PDF link"} aria-label={link.url ? `Edit link to ${link.url}` : "Edit PDF link"} style={style}
+            onPointerDown={(event) => event.stopPropagation()} onClick={() => onEditLink(index, link)} /> : null;
+          if (!link.url && !link.dest && !link.contents) return null;
           return link.url ? <a key={link.id} className="document-link" href={link.url} aria-label="Open external PDF link" target="_blank" rel="noopener noreferrer" style={style} />
             : <button key={link.id} className="document-link" style={style} aria-label={link.contents ? "Read PDF comment" : "Follow PDF link"} onClick={() => link.contents ? onNote(link.contents) : onDestination(link.dest)} />;
         })}

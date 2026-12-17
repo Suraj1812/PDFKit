@@ -1,10 +1,10 @@
 import fontkit from "@pdf-lib/fontkit";
 import {
-  PDFArray, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFHexString, PDFName, PDFOptionList,
+  PDFArray, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFOptionList,
   PDFPage, PDFRadioGroup, PDFRef, PDFTextField, StandardFonts, TextRenderingMode, degrees, popGraphicsState,
   pushGraphicsState, rgb, setTextRenderingMode, type PDFFont,
 } from "pdf-lib";
-import type { Box, Command, DocumentInfo, ExportOptions, FormField, Mark } from "./model";
+import type { Box, Command, DocumentInfo, ExportOptions, FormField, Mark, PdfLink } from "./model";
 import { safeLink, validatePdfSignature } from "./security";
 
 export async function loadDocument(bytes: Uint8Array) {
@@ -31,6 +31,39 @@ function attachAnnotation(doc: PDFDocument, page: PDFPage, values: Record<string
     ...values,
   } as Parameters<typeof doc.context.obj>[0]);
   page.node.addAnnot(doc.context.register(annotation));
+}
+
+function linkAction(doc: PDFDocument, value: string) {
+  const url = safeLink(value.trim());
+  if (!url) throw new Error("Enter a valid HTTP, HTTPS or mailto link.");
+  const hex = Array.from(new TextEncoder().encode(url), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return doc.context.obj({ S: "URI", URI: PDFHexString.of(hex) });
+}
+
+function editLink(doc: PDFDocument, page: PDFPage, link: PdfLink, url?: string) {
+  const annots = page.node.Annots();
+  const matching = annots?.asArray().flatMap((ref, index) => {
+    const annotation = doc.context.lookup(ref);
+    if (!(annotation instanceof PDFDict) || annotation.get(PDFName.of("Subtype")) !== PDFName.of("Link")) return [];
+    if (ref instanceof PDFRef) {
+      const id = `${ref.objectNumber}R${ref.generationNumber || ""}`;
+      return id === link.id ? [{ annotation, index }] : [];
+    }
+    const rect = annotation.lookupMaybe(PDFName.of("Rect"), PDFArray);
+    if (rect?.size() !== 4 || /^\d+R/.test(link.id)) return [];
+    const [x, y, right, top] = rect.asArray().map((number) => number instanceof PDFNumber ? number.asNumber() : NaN);
+    const { box } = link;
+    const delta = [Math.min(x, right) - box.x, Math.min(y, top) - box.y, Math.abs(right - x) - box.width, Math.abs(top - y) - box.height];
+    return delta.every((value) => Math.abs(value) < .01) ? [{ annotation, index }] : [];
+  }) ?? [];
+  if (!annots || matching.length !== 1) throw new Error("The selected link could not be located on this page.");
+  const [{ annotation, index }] = matching;
+  if (url === undefined) annots.remove(index);
+  else {
+    const action = linkAction(doc, url);
+    annotation.delete(PDFName.of("Dest"));
+    annotation.set(PDFName.of("A"), action);
+  }
 }
 
 function drawLines(page: PDFPage, text: string, font: PDFFont, box: Box, size: number, color = ink("#20202d"), opacity = 1) {
@@ -76,12 +109,9 @@ async function addMark(doc: PDFDocument, page: PDFPage, mark: Mark) {
       attachAnnotation(doc, page, { Subtype: "Text", Name: "Comment", Contents: PDFHexString.fromText(mark.text), C: [1, .77, .26], F: 4 }, mark.box);
       return;
     case "link": {
-      const url = safeLink(mark.url ?? "");
-      if (!url) throw new Error("Enter a valid HTTP, HTTPS or mailto link.");
+      const action = linkAction(doc, mark.url ?? "");
       if (mark.text) drawLines(page, mark.text, await embedFont(doc, mark.font), mark.box, mark.size, color, opacity);
-      attachAnnotation(doc, page, { Subtype: "Link", Border: [0, 0, 0], A: doc.context.obj({
-        S: "URI", URI: PDFHexString.fromText(url),
-      }) }, mark.box);
+      attachAnnotation(doc, page, { Subtype: "Link", Border: [0, 0, 0], A: action }, mark.box);
       return;
     }
     case "rectangle":
@@ -233,6 +263,7 @@ export async function applyDocumentCommand(bytes: Uint8Array, operation: Exclude
   const doc = await loadDocument(bytes);
   switch (operation.type) {
     case "mark": await addMark(doc, availablePage(doc, operation.page), operation.mark); break;
+    case "editLink": editLink(doc, availablePage(doc, operation.page), operation.link, operation.url); break;
     case "reorder": reorder(doc, operation.order); break;
     case "delete": {
       if (operation.pages.length >= doc.getPageCount()) throw new Error("A PDF needs at least one page.");

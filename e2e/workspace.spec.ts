@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import fontkit from "@pdf-lib/fontkit";
-import { PDFDocument, PDFName, StandardFonts, degrees, rgb } from "pdf-lib";
+import { PDFDocument, PDFName, PDFRawStream, StandardFonts, decodePDFRawStream, degrees, rgb } from "pdf-lib";
 
 async function sample(page: Page) {
   await page.goto("/?sample=1");
@@ -119,13 +119,22 @@ test("edits text drawn by an unnamed Type 3 font in its original page stream", a
   const sheet = doc.addPage([300, 360]);
   const { context } = doc;
   const glyph = (path: string) => context.register(context.flateStream(`600 0 0 0 600 700 d1 ${path}`));
-  const font = context.obj({
+  const three = glyph("100 0 420 700 re f");
+  const four = glyph("200 0 280 700 re f");
+  const common = {
     Type: "Font", Subtype: "Type3", FontBBox: [0, 0, 600, 700], FontMatrix: [.001, 0, 0, .001, 0, 0],
-    FirstChar: 51, LastChar: 52, Widths: [600, 600],
-    Encoding: { Type: "Encoding", Differences: [51, "three", "four"] },
-    CharProcs: { three: glyph("100 0 420 700 re f"), four: glyph("200 0 280 700 re f") },
+    FirstChar: 50, LastChar: 52, Widths: [600, 600, 600],
+  };
+  const font = context.obj({
+    ...common, Encoding: { Type: "Encoding", Differences: [50, "g0", "three", "four"] },
+    CharProcs: { g0: glyph("0 0 600 700 re S"), three, four },
+  });
+  const sibling = context.obj({
+    ...common, Encoding: { Type: "Encoding", Differences: [50, "two", "three", "four"] },
+    CharProcs: { two: glyph("120 100 400 360 re f"), three, four },
   });
   sheet.node.setFontDictionary(PDFName.of("Custom"), context.register(font));
+  sheet.node.setFontDictionary(PDFName.of("Sibling"), context.register(sibling));
   sheet.node.addContentStream(context.register(context.flateStream(
     "0.29 0.29 0.29 rg BT /Custom 26 Tf 1 0 0 1 50 270 Tm <33> Tj ET BT /Custom 13 Tf 1 0 0 1 50 170 Tm [<34>] TJ ET",
   )));
@@ -142,6 +151,54 @@ test("edits text drawn by an unnamed Type 3 font in its original page stream", a
   await selectRun(page, "4");
   await expect(page.getByText("26.0 pt")).toBeVisible();
   await expect(page.getByText("#4a4a4a")).toBeVisible();
+  await page.getByRole("textbox", { name: "Replacement text" }).fill("2");
+  await page.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(page.locator('[data-page="1"] .textLayer [data-studio-text="2"]')).toHaveCount(1);
+  const withSibling = await save(page, "Sibling glyph");
+  const reopened = await PDFDocument.load(withSibling);
+  const contents = reopened.getPage(0).node.Contents();
+  expect(contents).toBeInstanceOf(PDFRawStream);
+  expect(new TextDecoder().decode(decodePDFRawStream(contents as PDFRawStream).decode()))
+    .toMatch(/\/Sibling 26 Tf\s+<32> Tj\s+\/Custom 26 Tf/);
+});
+
+test("adds a link to existing text, opens it, edits its destination, and removes it after export", async ({ page }) => {
+  await sample(page);
+  await selectRun(page, "The Atrium");
+  await page.getByRole("button", { name: "Add link", exact: true }).click();
+  const original = "http://127.0.0.1:4173/about/";
+  await page.getByLabel("Destination URL").fill(original);
+  await page.getByRole("dialog").getByRole("button", { name: "Add link", exact: true }).click();
+  await expect(page.getByText("Link added.")).toBeVisible();
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  const link = page.locator('[data-page="1"]').getByRole("link", { name: "Open external PDF link" }).filter({ visible: true });
+  const created = link.and(page.locator(`[href="${original}"]`));
+  await expect(created).toHaveCount(1);
+  const [popup] = await Promise.all([page.waitForEvent("popup"), created.click()]);
+  await popup.waitForURL(original);
+  await popup.close();
+
+  await page.getByRole("button", { name: "Annotate", exact: true }).click();
+  await page.getByRole("button", { name: "Link", exact: true }).click();
+  await page.getByRole("button", { name: `Edit link to ${original}`, exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit link", exact: true });
+  await expect(edit.getByLabel("Destination URL")).toHaveValue(original);
+  await edit.getByLabel("Destination URL").fill("javascript:alert(1)");
+  await edit.getByRole("button", { name: "Save link", exact: true }).click();
+  await expect(edit).toBeVisible();
+  const updated = "mailto:studio@example.com";
+  await edit.getByLabel("Destination URL").fill(updated);
+  await edit.getByRole("button", { name: "Save link", exact: true }).click();
+  await expect(page.getByRole("button", { name: `Edit link to ${updated}`, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: `Edit link to ${original}`, exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
+  await upload(page, await save(page, "Linked PDF"), "Linked PDF.pdf");
+  await expect(page.getByRole("button", { name: "Linked PDF.pdf", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Link", exact: true }).click();
+  await page.getByRole("button", { name: `Edit link to ${updated}`, exact: true }).click();
+  await edit.getByRole("button", { name: "Remove link", exact: true }).click();
+  await expect(page.getByRole("button", { name: `Edit link to ${updated}`, exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-page="1"] .textLayer')).toContainText("The Atrium");
 });
 
 test("organizes rotated and mixed-size pages and preserves page order through export", async ({ page }) => {

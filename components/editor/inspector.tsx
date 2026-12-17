@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Crop, FileCheck2, FileText, ImagePlus, MousePointer2, PanelRightClose, RotateCw, ScanText, SquareDashedMousePointer, Trash2, Type, Upload } from "lucide-react";
+import { ArrowRight, Crop, FileCheck2, FileText, ImagePlus, Link2, MousePointer2, PanelRightClose, RotateCw, ScanText, SquareDashedMousePointer, Trash2, Type, Upload } from "lucide-react";
 import type { DocumentInfo, NativeObject } from "@/lib/pdf/model";
 import { readFont } from "@/lib/pdf/renderer";
 import { ActionRow, IconButton } from "./ui";
@@ -21,7 +21,7 @@ export const toolHints: Partial<Record<Tool, string>> = {
   highlight: "Drag over the part of the page you want to highlight.",
   ink: "Draw directly on the page.",
   note: "Click where you want to leave a comment.",
-  link: "Drag a link area on the page.",
+  link: "Drag over text or an area to add a link. Click an existing highlighted link to edit it.",
   whiteout: "Drag to cover an area. The original content remains recoverable.",
   crop: "Drag over the area of the page you want to keep.",
   signature: "Draw your electronic signature directly on the page.",
@@ -29,9 +29,10 @@ export const toolHints: Partial<Record<Tool, string>> = {
   field: "Drag a box for a new interactive form field.",
 };
 
-function SelectionEditor({ selected, update, remove, replaceImage, transform, report }: {
+function SelectionEditor({ selected, update, addLink, remove, replaceImage, transform, report }: {
   selected: NativeObject;
   update: (text: string, font?: string, fontData?: Uint8Array) => void;
+  addLink: () => void;
   remove: () => void;
   replaceImage: () => void;
   transform: (dx: number, dy: number, scale: number, degrees: number) => void;
@@ -70,6 +71,7 @@ function SelectionEditor({ selected, update, remove, replaceImage, transform, re
         <div className="small-property"><span>Original color</span><strong><i style={{ background: selected.color }} /> {selected.color}</strong></div>
         <button className="button primary full" disabled={!text.trim() || (text === selected.text && !font)} onClick={() =>
           update(text, font === "upload" ? undefined : font || undefined, font === "upload" ? fontData : undefined)}>Apply replacement</button>
+        <button className="button secondary full" onClick={addLink}><Link2 size={15} /> Add link</button>
       </>}
       {selected.kind === "image" && <button className="button secondary full" onClick={replaceImage}><ImagePlus size={15} /> Replace image</button>}
     </div>
@@ -90,11 +92,11 @@ function SelectionEditor({ selected, update, remove, replaceImage, transform, re
 
 export function Inspector({
   tool, selected, style, info, page, count, viewOnly, revision, onStyle, close, choose, onQuickAction,
-  onText, onDelete, onReplaceImage, onTransform, report,
+  onText, onAddLink, onDelete, onReplaceImage, onTransform, report,
 }: {
   tool: Tool; selected?: NativeObject; style: Styling; info?: DocumentInfo; page: number; count: number; viewOnly: boolean; revision: number;
   onStyle: (style: Styling) => void; close: () => void; choose: (tool: Tool) => void; onQuickAction: (key: string) => void;
-  onText: (text: string, font?: string, fontData?: Uint8Array) => void; onDelete: () => void; onReplaceImage: () => void;
+  onText: (text: string, font?: string, fontData?: Uint8Array) => void; onAddLink: () => void; onDelete: () => void; onReplaceImage: () => void;
   onTransform: (dx: number, dy: number, scale: number, degrees: number) => void; report: (message: string) => void;
 }) {
   const [panel, setTab] = useState({ tab: "properties", selected });
@@ -123,7 +125,7 @@ export function Inspector({
           <ActionRow icon={<FileText size={16} />} onClick={() => onQuickAction("metadata")} disabled={viewOnly}>Edit metadata</ActionRow>
           <ActionRow icon={<FileCheck2 size={16} />} onClick={() => onQuickAction("recent")}>Local files</ActionRow>
         </div>
-      </> : selected && !viewOnly ? <SelectionEditor key={`${page}-${selected.index}-${revision}`} selected={selected} update={onText}
+      </> : selected && !viewOnly ? <SelectionEditor key={`${page}-${selected.index}-${revision}`} selected={selected} update={onText} addLink={onAddLink}
         remove={onDelete} replaceImage={onReplaceImage} transform={onTransform} report={report} /> : <>
         <div className="inspector-empty">
           <div className="selection-icon">{hint ? <MousePointer2 size={25} strokeWidth={1.6} /> : <SquareDashedMousePointer size={27} strokeWidth={1.5} />}</div>

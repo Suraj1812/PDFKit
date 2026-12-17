@@ -183,6 +183,11 @@ export class NativeDocument {
     if (!change.text.trim() || /[\u0000-\u001F\u007F\u2028\u2029]/.test(change.text)) throw new Error("Enter a single line of printable text.");
     if (api.FPDFPageObj_GetType(obj) !== 1) throw new Error("The selected object is not text.");
     const originalFont = api.FPDFTextObj_GetFont(obj);
+    if (!change.font && !change.fontData && api.FPDFFont_GetIsEmbedded(originalFont) === 1
+      && this.memory(4, (ptr) => api.FPDFFont_GetFontData(originalFont, 0, 0, ptr) && !api.pdfium.HEAPU32[ptr / 4])) {
+      // A Type 3 character can have a Unicode mapping and still draw a missing-glyph box.
+      throw replacementError(true);
+    }
     const length = api.FPDFFont_GetBaseFontName(originalFont, 0, 0);
     const name = this.string(length, (mem) => api.FPDFFont_GetBaseFontName(originalFont, mem, length), utf8);
     const font = change.font || name;
